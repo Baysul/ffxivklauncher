@@ -116,7 +116,7 @@ public sealed class DalamudSetup : IDalamudLoadingOverlay
             When = DateTime.Now,
             IsAutoLogin = false,
             IsUidCache = false,
-            settings.DalamudEnabled,
+            DalamudEnabled = true,
             settings.DalamudLoadMethod,
             DalamudInjectionDelay = (decimal)settings.DalamudLoadDelay,
             SteamIntegration = false,

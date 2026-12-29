@@ -12,6 +12,8 @@ pub struct Defaults {
     pub proton: Option<PathBuf>,
     pub account: Option<String>,
     pub steam: Option<bool>,
+    /// None: XIVLauncher has no setting for it, and then uses Dalamud.
+    pub dalamud: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -52,6 +54,8 @@ pub fn defaults() -> Defaults {
     );
     Defaults {
         proton: proton(value),
+        // C# writes "True", but XIVLauncher also reads other spellings.
+        dalamud: value("DalamudEnabled").and_then(|on| on.to_ascii_lowercase().parse().ok()),
         steam: account
             .as_ref()
             .map(|account| account.use_steam_service_account)

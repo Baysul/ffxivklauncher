@@ -70,7 +70,9 @@ pub enum Action {
     MoreProtons,
     ToggleFallback,
     ToggleOverlay,
+    ToggleGamePerformance,
     ToggleFsr,
+    ToggleDalamud,
     ToggleSteam,
     ToggleStill,
     PickArt(Art),
@@ -183,6 +185,8 @@ pub struct Launcher {
     pub renderer_looking: bool,
     /// The overlay needs it.
     pub mangohud: bool,
+    /// CachyOS has it. Its switch is only shown there.
+    pub has_game_performance: bool,
     pub login_closed: bool,
 
     pub page: Page,
@@ -241,6 +245,7 @@ struct Found {
     is_game: bool,
     protons: Vec<Proton>,
     mangohud: bool,
+    game_performance: bool,
 }
 
 fn look(settings: &Settings) -> Found {
@@ -251,6 +256,7 @@ fn look(settings: &Settings) -> Found {
         game_dir,
         protons: proton::installed(),
         mangohud: is_installed("mangohud"),
+        game_performance: is_installed("game-performance"),
         defaults,
     }
 }
@@ -303,6 +309,7 @@ impl Launcher {
             renderer_checked: false,
             renderer_looking: false,
             mangohud: true,
+            has_game_performance: true,
             login_closed: false,
             page: Page::Login,
             menu: None,
@@ -368,6 +375,17 @@ impl Launcher {
     /// Whether the player chose DXVK, for good or for the game that is starting.
     pub fn fallback(&self) -> bool {
         self.settings.use_fallback || self.work.as_ref().is_some_and(|work| work.fallback)
+    }
+
+    pub fn game_performance(&self) -> bool {
+        self.has_game_performance && self.settings.game_performance.unwrap_or(true)
+    }
+
+    pub fn dalamud(&self) -> bool {
+        self.settings
+            .dalamud
+            .or(self.defaults.dalamud)
+            .unwrap_or(true)
     }
 
     pub fn steam(&self) -> bool {
@@ -708,9 +726,19 @@ impl Launcher {
                 self.flip("overlay");
                 self.change(cx, |settings| settings.overlay = !settings.overlay);
             }
+            Action::ToggleGamePerformance => {
+                let on = !self.game_performance();
+                self.flip("performance");
+                self.change(cx, |settings| settings.game_performance = Some(on));
+            }
             Action::ToggleFsr => {
                 self.flip("fsr");
                 self.change(cx, |settings| settings.fsr = !settings.fsr);
+            }
+            Action::ToggleDalamud => {
+                let on = !self.dalamud();
+                self.flip("dalamud");
+                self.change(cx, |settings| settings.dalamud = Some(on));
             }
             Action::ToggleSteam => {
                 let steam = !self.steam();
@@ -910,6 +938,7 @@ impl Launcher {
                 this.game_dir = found.game_dir;
                 this.protons = Some(found.protons);
                 this.mangohud = found.mangohud;
+                this.has_game_performance = found.game_performance;
                 this.game = if found.is_game {
                     Game::Found
                 } else {
@@ -1041,6 +1070,8 @@ impl Launcher {
             steam: self.steam(),
             proton: dir,
             overlay: self.settings.overlay,
+            game_performance: self.game_performance(),
+            dalamud: self.dalamud(),
         };
         self.retype = false;
         // It is valid once.

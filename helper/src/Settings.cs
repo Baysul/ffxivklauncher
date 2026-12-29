@@ -82,7 +82,6 @@ public sealed class Settings
     public bool KeepPatches => Switch("KeepPatches", false);
     public long PatchSpeedLimit => Math.Max(0, Number("PatchSpeedLimit"));
 
-    public bool DalamudEnabled => Switch("DalamudEnabled", true);
     public DalamudLoadMethod DalamudLoadMethod => Choice("DalamudLoadMethod", DalamudLoadMethod.EntryPoint);
     public int DalamudLoadDelay => (int)Math.Clamp(Number("DalamudLoadDelay"), 0, int.MaxValue);
     public string? DalamudBetaKind => Text("DalamudBetaKind");

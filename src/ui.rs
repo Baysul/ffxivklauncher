@@ -896,8 +896,16 @@ impl Launcher {
         let graphics = self.graphics(w, cx);
         let game = self.game_row(w, cx);
         let appearance = self.appearance(w, cx);
+        let performance = self
+            .has_game_performance
+            .then(|| self.performance_row(w, cx));
+        let dalamud = self.dalamud_row(w, cx);
         let account = self.account_row(w, cx);
-        let game = column().child(game).child(account);
+        let game = column()
+            .child(game)
+            .child(dalamud)
+            .children(performance)
+            .child(account);
         let panel = column()
             .id("settings")
             .role(Role::Group)
@@ -1586,6 +1594,37 @@ impl Launcher {
                     .child(line(about.name).font_weight(SEMIBOLD).truncate())
                     .child(soft(text, look).truncate()),
             )
+    }
+
+    fn dalamud_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        setting_row(true, look)
+            .child(self.setting("Dalamud", self.or_later("Loads your plugins into the game")))
+            .child(self.switch(
+                "dalamud",
+                "Dalamud",
+                self.dalamud(),
+                Action::ToggleDalamud,
+                w,
+                cx,
+            ))
+    }
+
+    fn performance_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        setting_row(true, look)
+            .child(self.setting(
+                "CachyOS performance mode",
+                self.or_later("Full speed and no sleep while you play, with game-performance"),
+            ))
+            .child(self.switch(
+                "performance",
+                "CachyOS performance mode",
+                self.game_performance(),
+                Action::ToggleGamePerformance,
+                w,
+                cx,
+            ))
     }
 
     fn account_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {

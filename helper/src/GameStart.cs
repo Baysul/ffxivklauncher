@@ -23,7 +23,7 @@ using XIVLauncher.Common.Unix.Compatibility.Wine.Releases;
 namespace Ffxivk.Session;
 
 /// <summary>How to start the game: from the command and from the login.</summary>
-public sealed record GameOptions(string Proton, bool Overlay, bool Steam, string UniqueId, int Region, int MaxExpansion);
+public sealed record GameOptions(string Proton, bool Overlay, bool GamePerformance, bool Steam, string UniqueId, int Region, int MaxExpansion);
 
 /// <summary>XIVLauncher's MainPage.StartGameAndAddon and Program.CreateCompatToolsInstance, always with Proton.</summary>
 public sealed class GameStart(Settings settings, Launcher launcher, HttpClient http, GameOptions options)
@@ -72,6 +72,7 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         var (pid, clock) = await FindGame(process, before, dalamudReady);
 
         Output.Started(pid);
+        HoldPerformance(pid);
 
         var addons = StartAddons(pid);
         var (code, seconds) = await WaitForEnd(process, pid, before, clock);
@@ -409,6 +410,33 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         return found.Count > 0 ? found.Max() : null;
     }
 
+    /// <summary>
+    /// CachyOS' game-performance, for as long as this process of the game lives, even if we end before it.
+    /// It must not start the game itself: systemd-inhibit shows the whole command to every program, and so the session id.
+    /// With Dalamud, it would also only see the injector.
+    /// </summary>
+    private void HoldPerformance(int pid)
+    {
+        if (!options.GamePerformance)
+            return;
+
+        try
+        {
+            var process = Process.Start(new ProcessStartInfo("game-performance", ["tail", $"--pid={pid}", "-f", "/dev/null"]) { RedirectStandardError = true })!;
+            process.ErrorDataReceived += (_, line) =>
+            {
+                if (!string.IsNullOrWhiteSpace(line.Data))
+                    Log.Warning("game-performance: {Line:l}", line.Data);
+            };
+            process.BeginErrorReadLine();
+            Log.Information("game-performance is on for process {Pid}", pid);
+        }
+        catch (Win32Exception ex)
+        {
+            Log.Warning(ex, "game-performance could not be started");
+        }
+    }
+
     private AddonManager StartAddons(int pid)
     {
         var manager = new AddonManager();
@@ -429,7 +457,7 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
     /// Waits for the game, and then a moment for Proton, which knows how the game ended.
     /// Its code is only known if Proton stays until the end. Otherwise, and with Dalamud, whose injector starts the game apart from us, it is 0.
     /// </summary>
-    private static async Task<(int Code, long Seconds)> WaitForEnd(Process? process, int pid, HashSet<int> before, Stopwatch clock)
+    private async Task<(int Code, long Seconds)> WaitForEnd(Process? process, int pid, HashSet<int> before, Stopwatch clock)
     {
         var parent = process is not null && process.Id != pid ? process : null;
         var seen = clock.Elapsed;
@@ -447,6 +475,7 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
             {
                 Log.Information("The game goes on as process {Pid}", other);
                 pid = other;
+                HoldPerformance(pid);
             }
             else if (clock.Elapsed - seen > TimeSpan.FromSeconds(3))
             {

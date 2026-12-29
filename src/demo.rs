@@ -90,7 +90,9 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         }
         "checked" => this.renderer_checked = true,
         "nomangohud" => this.mangohud = false,
+        "nogameperformance" => this.has_game_performance = false,
         "fsr" => this.settings.fsr = true,
+        "nodalamud" => this.settings.dalamud = Some(false),
         "nofsr" | "nolibrary" => {
             if let Some(State::Ready { fsr, .. }) = &mut this.renderer {
                 *fsr = match state {

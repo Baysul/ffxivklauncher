@@ -105,7 +105,7 @@ pub fn error(code: ErrorCode, otp_given: bool, steam: bool, by_ffxivk: bool) -> 
         .link(LOG.0, LOG.1),
         ErrorCode::DalamudFailed => Notice::new(
             "Dalamud couldn’t be prepared",
-            "It loads your plugins. Try again. If it keeps failing, the log says why.",
+            "It loads your plugins. Try again, or turn it off in the settings to play without them.",
         )
         .link(LOG.0, LOG.1),
         ErrorCode::ProtonMissing => Notice::new(

@@ -56,6 +56,8 @@ pub struct Settings {
     pub proton: Option<PathBuf>,
     pub use_fallback: bool,
     pub overlay: bool,
+    /// None: on if it is installed.
+    pub game_performance: Option<bool>,
     /// AMD's upscaler in place of NVIDIA's, if the renderer has it.
     pub fsr: bool,
     pub art: Art,
@@ -65,6 +67,8 @@ pub struct Settings {
     pub account: Option<String>,
     /// None: use the default from `xivlauncher::defaults`.
     pub steam: Option<bool>,
+    /// None: as in XIVLauncher.
+    pub dalamud: Option<bool>,
     pub renderer_dir: Option<PathBuf>,
 }
 

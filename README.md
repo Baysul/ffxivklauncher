@@ -13,9 +13,12 @@ An unofficial Linux launcher for Final Fantasy XIV. It logs in, updates the game
 - KWallet or GNOME Keyring, if it should remember your password.
 - A desktop portal, to choose the game folder. KDE and GNOME have one.
 - `ffmpeg` for animated backgrounds, and MangoHud for the performance overlay. Both are optional.
+- On CachyOS, `game-performance` is used while you play. You can turn it off in the settings.
 - Steam, running and logged in, if you bought the game there.
 
 If you use XIVLauncher, its settings, plugins and Proton prefix are used where they are. Your ID, game folder and Proton version are taken over too, but not your password.
+
+Dalamud is used if it is on in XIVLauncher, or if you don't have XIVLauncher. You can turn it on or off in the settings, which doesn't change XIVLauncher.
 
 ## Build and start it
 

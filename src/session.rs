@@ -40,6 +40,8 @@ pub struct Play {
     pub steam: bool,
     pub proton: PathBuf,
     pub overlay: bool,
+    pub game_performance: bool,
+    pub dalamud: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -139,6 +141,8 @@ enum Command<'a> {
         steam: bool,
         proton: &'a Path,
         overlay: bool,
+        game_performance: bool,
+        dalamud: bool,
     },
     Start {
         env: &'a BTreeMap<String, String>,
@@ -166,6 +170,8 @@ impl Session {
             steam: play.steam,
             proton: &play.proton,
             overlay: play.overlay,
+            game_performance: play.game_performance,
+            dalamud: play.dalamud,
         };
         Self::start(&command, &log)
     }

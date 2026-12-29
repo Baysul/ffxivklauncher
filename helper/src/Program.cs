@@ -28,6 +28,8 @@ internal sealed record Command
     [JsonPropertyName("steam")] public bool Steam { get; init; }
     [JsonPropertyName("proton")] public string? Proton { get; init; }
     [JsonPropertyName("overlay")] public bool Overlay { get; init; }
+    [JsonPropertyName("game_performance")] public bool GamePerformance { get; init; }
+    [JsonPropertyName("dalamud")] public bool Dalamud { get; init; }
     [JsonPropertyName("env")] public Dictionary<string, string>? Environment { get; init; }
 
     /// <summary>Null if it is not a command. The reason is not passed on, because it could quote the password.</summary>
@@ -208,7 +210,7 @@ internal static class Program
         Output.Step("login", true);
 
         // It needs a while to check its files, so it starts here.
-        var dalamud = settings.DalamudEnabled ? new DalamudSetup(settings, http) : null;
+        var dalamud = command.Dalamud ? new DalamudSetup(settings, http) : null;
 
         await CheckGate(launcher, settings, needOpen: false);
 
@@ -249,7 +251,7 @@ internal static class Program
         if (login.UniqueId is not { Length: > 0 } uniqueId || login.OauthLogin is not { } account)
             throw new SessionException("internal", "The login gave no session");
 
-        var options = new GameOptions(command.Proton, command.Overlay, command.Steam, uniqueId, account.Region, account.MaxExpansion);
+        var options = new GameOptions(command.Proton, command.Overlay, command.GamePerformance, command.Steam, uniqueId, account.Region, account.MaxExpansion);
         await new GameStart(settings, launcher, http, options) { Confirm = Confirm, Finished = () => Steam.Disconnect(steam) }.Run(dalamud);
     }
 
