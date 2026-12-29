@@ -36,6 +36,8 @@ scripts/stage-renderer.sh /path/to/the/folder
 
 Without it, the launcher works too, and DXVK draws the game.
 
+Do the same for an update: the launcher uses it from the next start of the game. If the folder is one of ffxivk's test packages, it is only accepted if all its tests passed. `scripts/stage-renderer.sh --back` returns to the renderer before it.
+
 ## Your password
 
 - It is sent to Square Enix to log in, once for each time you press the button, and to nobody else.
@@ -52,7 +54,7 @@ The login itself is done by [XIVLauncher](https://github.com/goatcorp/FFXIVQuick
 | `~/.xlcore` or `~/.local/share/dev.goats.xivlauncher` | XIVLauncher's folder: the Proton prefix, Dalamud, and downloaded updates. It is created if you don't have it. `launcher.ini` and `accounts.json` are only read. |
 | `~/.config/ffxivk-launcher` | Your choices in the launcher |
 | `~/.local/share/ffxivk-launcher` | Logs, and a list of the files it put into the game folder |
-| `~/.local/share/ffxivk/renderer` | The renderer, if you gave it one |
+| `~/.local/share/ffxivk/renderer` | The renderer, if you gave it one, and the one before it |
 | `~/.cache/ffxivk-launcher` | Backgrounds and the logo |
 | Your password wallet | One entry for the remembered account, "Final Fantasy XIV password" |
 
