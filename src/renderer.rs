@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    os::unix::fs::MetadataExt as _,
+    os::unix::fs::{FileExt as _, MetadataExt as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -95,14 +95,18 @@ impl Version {
 pub fn state(renderer_dir: Option<&Path>, game_dir: &Path) -> State {
     let renderer_dir = folder(renderer_dir);
     let game = game_dir.join("game");
-    let source = Pair::read(&renderer_dir);
+    let source = Pair::read(&renderer_dir).ok();
     let recorded = Record::load();
     if let Ok(found) = Found::read(&game)
-        && found.is_foreign(&recorded, source.as_ref().ok())
+        && found.is_foreign(&recorded, source.as_ref())
     {
         return State::Foreign;
     }
-    let Ok(source) = source else {
+    compatibility(&renderer_dir, &game, source.as_ref())
+}
+
+fn compatibility(renderer_dir: &Path, game: &Path, source: Option<&Pair>) -> State {
+    let Some(source) = source else {
         return State::Missing;
     };
     // "2026.11.25.0000.0000"
@@ -113,11 +117,11 @@ pub fn state(renderer_dir: Option<&Path>, game_dir: &Path) -> State {
         .take(3)
         .collect::<Vec<_>>()
         .join(".");
-    if recognizes(&renderer_dir, &game.join("ffxiv_dx11.exe")) {
-        let version = Version::read(&renderer_dir, &source);
+    if recognizes(renderer_dir, &game.join("ffxiv_dx11.exe")) {
+        let version = Version::read(renderer_dir, source);
         State::Ready {
             game_version,
-            fsr: Fsr::look(version.as_ref(), &game),
+            fsr: Fsr::look(version.as_ref(), game),
             build: version.map(|version| version.name),
         }
     } else {
@@ -128,8 +132,9 @@ pub fn state(renderer_dir: Option<&Path>, game_dir: &Path) -> State {
 /// What `prepare` did.
 pub struct Prepared {
     pub environment: BTreeMap<String, String>,
-    /// The game folder has a file that is not ours, so nothing was put there.
-    pub foreign: bool,
+    pub state: State,
+    /// Only this launch's log, even if another launcher replaces it later.
+    log: Option<fs::File>,
 }
 
 /// Puts the files in place, or removes ours for the fallback.
@@ -150,66 +155,124 @@ pub fn prepare(
         game_dir.display()
     );
     let game = game_dir.join("game");
+    // Check the same files we will install. A patch or a new build can change the answer.
+    let renderer_dir = folder(renderer_dir);
+    let source = Pair::read(&renderer_dir).ok();
+    let state = compatibility(&renderer_dir, &game, source.as_ref());
+
+    // Check ownership after sigcheck, which can take several seconds.
     settings::create_dir(&settings::data_dir())?;
-    // Two launchers must not do this at the same time.
     let lock = fs::File::create(settings::data_dir().join("renderer.lock"))?;
     lock.lock()?;
-
-    let renderer_dir = folder(renderer_dir);
-    let source = match fallback {
-        true => None,
-        false => Pair::read(&renderer_dir).ok(),
-    };
     let mut record = Record::load();
     clean_up(&game, &record)?;
     let found = Found::read(&game)?;
-    let mut environment = BTreeMap::new();
-    if fallback {
-        // Also holds if a copy of ffxivk is there that the player put there.
-        environment.insert("FFXIVK".into(), "dxvk".into());
-    }
-    if found.is_foreign(&record, source.as_ref()) {
-        // Nothing is touched. Our compiler can be left over beside a new `d3d11.dll`, and does nothing.
+    if !fallback && let (State::Ready { fsr: available, .. }, Some(source)) = (&state, &source) {
+        if found.is_foreign(&record, Some(source)) {
+            return Ok(Prepared::fallback(State::Foreign));
+        }
+        if !found.is(source) {
+            ensure_not_running(&game)?;
+            if !install(source, &found, &game, &mut record)
+                .context("The renderer cannot be put into the game folder")?
+            {
+                return Ok(Prepared::fallback(State::Foreign));
+            }
+        }
+        // Proton sees the whole file system in drive Z. Never read a previous game's answer.
+        let path = log_file();
+        let windows = format!("Z:{}", path.to_string_lossy().replace('/', "\\"));
+        let log = NamedTempFile::new_in(settings::data_dir())
+            .ok()
+            .and_then(|file| file.persist(path).ok());
+        let fsr = if fsr && *available == Fsr::Ready {
+            "on"
+        } else {
+            "off"
+        };
+        let environment = BTreeMap::from([
+            ("FFXIVK_LOG".into(), windows),
+            ("FFXIVK_FSR".into(), fsr.into()),
+        ]);
         return Ok(Prepared {
             environment,
-            foreign: true,
+            state,
+            log,
         });
     }
-    let mut foreign = false;
-    match source {
-        Some(source) => {
-            if !found.is(&source) {
-                ensure_not_running(&game)?;
-                foreign = !install(&source, &found, &game, &mut record)
-                    .context("The renderer cannot be put into the game folder")?;
-            }
-            if !foreign {
-                environment.insert("FFXIVK_LOG".into(), log());
-                let version = Version::read(&renderer_dir, &source);
-                let fsr = fsr && Fsr::look(version.as_ref(), &game) == Fsr::Ready;
-                let fsr = if fsr { "on" } else { "off" };
-                environment.insert("FFXIVK_FSR".into(), fsr.into());
-            }
-        }
-        None => {
-            let ours = found.ours(&record);
-            if !ours.is_empty() {
-                ensure_not_running(&game)?;
-                foreign = !remove(&ours, &record)
-                    .context("The renderer cannot be removed from the game folder")?;
-            }
+
+    if found.is_foreign(&record, None) {
+        return Ok(Prepared::fallback(State::Foreign));
+    }
+    let ours = found.ours(&record);
+    if !ours.is_empty() {
+        ensure_not_running(&game)?;
+        if !remove(&ours, &record).context("The renderer cannot be removed from the game folder")? {
+            return Ok(Prepared::fallback(State::Foreign));
         }
     }
-    Ok(Prepared {
-        environment,
-        foreign,
-    })
+    Ok(Prepared::fallback(state))
 }
 
-/// The path as the game sees it: Proton has the whole file system in drive Z.
-fn log() -> String {
-    let path = settings::data_dir().join("ffxivk.log");
-    format!("Z:{}", path.to_string_lossy().replace('/', "\\"))
+pub fn log_file() -> PathBuf {
+    settings::data_dir().join("ffxivk.log")
+}
+
+/// The DLL can hand off to DXVK even after the version check passed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    Missing,
+    Unsupported,
+    Foreign,
+    HandedOff,
+    Unknown,
+}
+
+impl Prepared {
+    /// Also tells a copy of ffxivk put there by the player to leave the game to DXVK.
+    fn fallback(state: State) -> Self {
+        Self {
+            environment: BTreeMap::from([("FFXIVK".into(), "dxvk".into())]),
+            state,
+            log: None,
+        }
+    }
+
+    /// The helper sees the process before the game asks for a graphics device.
+    pub async fn problem(self) -> Option<Problem> {
+        match self.state {
+            State::Missing => return Some(Problem::Missing),
+            State::Unsupported { .. } => return Some(Problem::Unsupported),
+            State::Foreign => return Some(Problem::Foreign),
+            State::Ready { .. } => {}
+        }
+        let Some(log) = self.log else {
+            return Some(Problem::Unknown);
+        };
+        let end = Instant::now() + Duration::from_secs(60);
+        let mut buffer = [0; 8192];
+        loop {
+            let Ok(count) = log.read_at(&mut buffer, 0) else {
+                return Some(Problem::Unknown);
+            };
+            // "drawing on …" comes before the engine accepts ffxivk. Wait for its decision.
+            for line in String::from_utf8_lossy(&buffer[..count]).lines() {
+                let Some((_, message)) = line.trim_start().split_once(' ') else {
+                    continue;
+                };
+                if message.starts_with("DXVK draws the game:") {
+                    return Some(Problem::HandedOff);
+                }
+                if message == "the engine's queue is ours" {
+                    return None;
+                }
+            }
+            if Instant::now() >= end {
+                return Some(Problem::Unknown);
+            }
+            smol::Timer::after(Duration::from_millis(250)).await;
+        }
+    }
 }
 
 fn folder(renderer_dir: Option<&Path>) -> PathBuf {

@@ -6,6 +6,7 @@ mod backdrops;
 mod demo;
 mod look;
 mod motion;
+mod notification;
 mod proton;
 mod renderer;
 mod secrets;

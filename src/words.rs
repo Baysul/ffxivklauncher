@@ -1,6 +1,7 @@
 //! The texts for what can go wrong, and for the steps between the main button and the game.
 //! On the sign-in form there is room for three lines of about 40 letters.
 use crate::app::Action;
+use crate::renderer::Problem;
 use crate::session::{ErrorCode, Step};
 use gpui::SharedString;
 
@@ -28,6 +29,33 @@ impl Notice {
 }
 
 const LOG: (&str, Action) = ("Open log", Action::OpenLog);
+
+/// Also shown by the desktop. Keep log contents and account details out of it.
+pub fn renderer_problem(problem: Problem) -> Notice {
+    match problem {
+        Problem::Missing => Notice::new(
+            "ffxivk is unavailable",
+            "The launcher couldn’t load ffxivk’s files. The game uses DXVK instead.",
+        ),
+        Problem::Unsupported => Notice::new(
+            "ffxivk needs an update",
+            "This build doesn’t support your game version. The game is running with DXVK.",
+        ),
+        Problem::Foreign => Notice::new(
+            "A file conflict blocked ffxivk",
+            "The launcher left the existing files in the game folder untouched.",
+        ),
+        Problem::HandedOff => Notice::new(
+            "ffxivk couldn’t start",
+            "The game switched to DXVK. See ffxivk.log for details.",
+        )
+        .link("Open renderer log", Action::OpenRendererLog),
+        Problem::Unknown => Notice::new(
+            "Couldn’t confirm that ffxivk started",
+            "The game is running, but the launcher couldn’t tell which renderer it’s using.",
+        ),
+    }
+}
 
 /// None: the player cancelled, which needs no words.
 pub fn error(code: ErrorCode, otp_given: bool, steam: bool, by_ffxivk: bool) -> Option<Notice> {

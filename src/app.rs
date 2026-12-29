@@ -3,7 +3,7 @@ use crate::{
     art::{self, Shown},
     backdrops::{BACKDROPS, COLUMNS},
     look::Look,
-    motion,
+    motion, notification,
     proton::{self, Proton},
     renderer, secrets,
     session::{self, Event, Secret, Session},
@@ -83,6 +83,7 @@ pub enum Action {
     CheckRenderer,
     SaveAgain,
     OpenLog,
+    OpenRendererLog,
     Help,
     MogStation,
     Lodestone,
@@ -117,8 +118,10 @@ pub struct Work {
     /// Closing the window was refused.
     pub refused: bool,
     pub progress: Option<Progress>,
-    /// The game runs, but something could not be saved.
+    /// The game runs, but there is a warning to show before closing the window.
     pub notice: Option<Notice>,
+    /// What we learned after the game started, even if the desktop showed the notice.
+    pub renderer_problem: Option<renderer::Problem>,
     /// DXVK draws this game, whatever the settings say.
     pub fallback: bool,
     /// The name of the Proton build that this game gets. The settings can change meanwhile.
@@ -375,6 +378,10 @@ impl Launcher {
     /// Whether the player chose DXVK, for good or for the game that is starting.
     pub fn fallback(&self) -> bool {
         self.settings.use_fallback || self.work.as_ref().is_some_and(|work| work.fallback)
+    }
+
+    pub fn renderer_problem(&self) -> Option<renderer::Problem> {
+        self.work.as_ref()?.renderer_problem
     }
 
     pub fn game_performance(&self) -> bool {
@@ -776,7 +783,8 @@ impl Launcher {
             Action::ChooseFolder => self.choose_folder(cx),
             Action::CheckRenderer => self.look_at_renderer(true, cx),
             Action::SaveAgain => self.save(cx),
-            Action::OpenLog => self.open_log(cx),
+            Action::OpenLog => self.open_log(session::log_file(), cx),
+            Action::OpenRendererLog => self.open_log(renderer::log_file(), cx),
             Action::Help => self.open(HELP, cx),
             Action::MogStation => self.open(MOG_STATION, cx),
             Action::Lodestone => self.open(LODESTONE, cx),
@@ -818,12 +826,12 @@ impl Launcher {
         cx.notify();
     }
 
-    fn open_log(&mut self, cx: &mut Context<Self>) {
+    fn open_log(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.demo {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let found = aside(|| Some(session::log_file()).filter(|log| log.is_file())).await;
+            let found = aside(move || Some(path).filter(|log| log.is_file())).await;
             let _ = this.update(cx, |this, cx| match found {
                 Ok(Some(log)) => cx.open_with_system(&log),
                 _ => this.tell(
@@ -1148,6 +1156,9 @@ impl Launcher {
 
         let mut credentials = Some((id, password));
         let mut by_ffxivk = false;
+        let mut prepared = None;
+        // Dropping this task when the helper finishes stops the check, including on a quick exit.
+        let mut _watch = None;
         while let Ok(event) = events.recv().await {
             match event {
                 Event::Status { .. } => {}
@@ -1179,7 +1190,12 @@ impl Launcher {
                     }
                 }),
                 Event::Ready => match Self::prepare(&this, game_dir.clone(), cx).await {
-                    Ok(ffxivk) => by_ffxivk = ffxivk,
+                    Ok(result) => {
+                        by_ffxivk = result
+                            .as_ref()
+                            .is_some_and(|p| matches!(p.state, renderer::State::Ready { .. }));
+                        prepared = result;
+                    }
                     Err(error) => {
                         let notice = Notice::new(
                             "The game folder couldn’t be changed",
@@ -1192,12 +1208,20 @@ impl Launcher {
                 },
                 Event::Started => {
                     if let Some((id, password)) = credentials.take() {
+                        if let Some(prepared) = prepared.take() {
+                            let launcher = this.clone();
+                            _watch = Some(cx.spawn(async move |cx| {
+                                Self::check_renderer(launcher, prepared, cx).await;
+                            }));
+                        }
                         Self::started(&this, id, password, known, cx).await;
                     }
                 }
                 Event::Exited { code, seconds } => {
                     this.update(cx, |this, cx| {
-                        this.ended(code, seconds, by_ffxivk, cx);
+                        let switched =
+                            this.renderer_problem() == Some(renderer::Problem::HandedOff);
+                        this.ended(code, seconds, by_ffxivk && !switched, cx);
                     });
                     return;
                 }
@@ -1228,38 +1252,66 @@ impl Launcher {
     }
 
     /// The game is up to date and about to start: puts the renderer's files in place, which can have
-    /// to be other ones than before the update. Returns whether ffxivk draws the game.
+    /// to be other ones than before the update. A deliberate DXVK start needs no check.
     async fn prepare(
         this: &Entity<Self>,
         game_dir: PathBuf,
         cx: &mut gpui::AsyncApp,
-    ) -> Result<bool> {
+    ) -> Result<Option<renderer::Prepared>> {
         let (renderer_dir, fallback, fsr) = this.update(cx, |this, cx| {
             this.set_work("Starting the game", "", cx);
             let settings = &this.settings;
             (settings.renderer_dir.clone(), this.fallback(), settings.fsr)
         });
-        let (state, prepared) = aside(move || {
-            let state = renderer::state(renderer_dir.as_deref(), &game_dir);
-            let fallback = fallback || !matches!(state, renderer::State::Ready { .. });
-            renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback, fsr)
-                .map(|prepared| (state, prepared))
-        })
-        .await
-        .flatten()?;
-        // Another program can have put its file there meanwhile.
-        let state = match prepared.foreign {
-            true => renderer::State::Foreign,
-            false => state,
-        };
-        let by_ffxivk = matches!(state, renderer::State::Ready { .. }) && !fallback;
-        this.update(cx, |this, _| {
-            this.renderer = Some(state);
+        let prepared =
+            aside(move || renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback, fsr))
+                .await
+                .flatten()?;
+        this.update(cx, |this, cx| {
+            this.renderer = Some(prepared.state.clone());
             if let Some(session) = &this.session {
                 session.start_game(&prepared.environment);
             }
+            cx.notify();
         });
-        Ok(by_ffxivk)
+        Ok((!fallback).then_some(prepared))
+    }
+
+    async fn check_renderer(
+        this: Entity<Self>,
+        prepared: renderer::Prepared,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        let Some(problem) = cx.background_executor().spawn(prepared.problem()).await else {
+            return;
+        };
+        this.update(cx, |this, cx| {
+            if let Some(work) = &mut this.work {
+                work.renderer_problem = Some(problem);
+            }
+            cx.notify();
+        });
+        let notice = words::renderer_problem(problem);
+        if !notification::show(&notice).await {
+            this.update(cx, |this, cx| this.running_notice(notice, cx));
+        }
+    }
+
+    /// A wallet warning and a renderer warning can arrive in either order.
+    fn running_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        if let Some(work) = &mut self.work {
+            work.title = "The game is running";
+            if let Some(previous) = &mut work.notice {
+                previous.text =
+                    format!("{} {}. {}", previous.text, notice.title, notice.text).into();
+                previous.links.extend(notice.links);
+            } else {
+                work.notice = Some(notice);
+            }
+        }
+        self.page = Page::Login;
+        self.reopen(cx);
+        cx.notify();
     }
 
     /// The login worked and the game runs. Saves what was asked for, then closes the window.
@@ -1344,13 +1396,9 @@ impl Launcher {
             };
         }
         this.update(cx, |this, cx| {
-            if problem.is_some() {
-                if let Some(work) = &mut this.work {
-                    work.title = "The game is running";
-                    work.notice = problem;
-                }
-                cx.notify();
-            } else {
+            if let Some(problem) = problem {
+                this.running_notice(problem, cx);
+            } else if this.work.as_ref().is_some_and(|work| work.notice.is_none()) {
                 this.hide(cx);
             }
         });

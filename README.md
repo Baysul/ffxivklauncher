@@ -82,6 +82,10 @@ Keep XIVLauncher's folder if you use XIVLauncher.
 
 ## When something goes wrong
 
+If you didn’t choose DXVK and ffxivk can’t run, the launcher sends a desktop notification. If your desktop can’t show it, the launcher opens a notice instead. You can close that window and keep playing.
+
+If ffxivk switched to DXVK during startup, see `~/.local/share/ffxivk-launcher/ffxivk.log` for the reason. If the launcher can’t confirm which renderer started within a minute, it says so.
+
 "Open log" in the settings shows what happened. Passwords and the session are left out of it. If the game looks wrong or doesn't start, turn on "Use the fallback (DXVK)" in the settings.
 
 ## License

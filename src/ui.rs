@@ -4,7 +4,7 @@ use crate::{
     art::{self, Shown},
     backdrops::{self, BACKDROPS, COLUMNS},
     look::{Look, WHITE},
-    renderer::{self, Fsr},
+    renderer::{self, Fsr, Problem},
     settings::{Art, Theme},
     words::{self, Notice},
 };
@@ -793,7 +793,12 @@ impl Launcher {
             _ if self.protons.as_ref().is_some_and(Vec::is_empty) => {
                 ("Proton isn’t installed", false)
             }
-            _ if self.fallback() => ("DXVK (fallback) draws the game", false),
+            _ if self.renderer_problem() == Some(Problem::Unknown) => {
+                ("Renderer unconfirmed", false)
+            }
+            _ if self.fallback() || self.renderer_problem() == Some(Problem::HandedOff) => {
+                ("DXVK (fallback) draws the game", false)
+            }
             None => ("Looking at your game", false),
             Some(renderer::State::Ready { .. }) => ("ffxivk is ready", true),
             Some(renderer::State::Unsupported { .. }) => ("DXVK (fallback) draws the game", false),
@@ -1123,6 +1128,16 @@ impl Launcher {
         let dir = self.renderer_dir();
         let checked = self.renderer_checked;
         let (title, text, good) = match (&self.renderer, self.fallback()) {
+            _ if self.renderer_problem() == Some(Problem::HandedOff) => (
+                "DXVK (fallback) draws the game",
+                "ffxivk couldn’t start. See ffxivk.log for details.".into(),
+                false,
+            ),
+            _ if self.renderer_problem() == Some(Problem::Unknown) => (
+                "Renderer unconfirmed",
+                "The launcher couldn’t tell which renderer started.".into(),
+                false,
+            ),
             (
                 Some(renderer::State::Ready {
                     game_version,
@@ -1167,7 +1182,7 @@ impl Launcher {
             ),
             (Some(renderer::State::Foreign), _) => (
                 "Another renderer draws the game",
-                "The game folder has a d3d11.dll that isn’t from ffxivk. It was left alone.".into(),
+                "Another renderer’s files are in the game folder. They were left alone.".into(),
                 false,
             ),
             (None, _) if self.game == Game::Missing => (
@@ -1208,16 +1223,20 @@ impl Launcher {
                 cx,
             ));
         let fsr = match &self.renderer {
-            Some(renderer::State::Ready { fsr, .. }) if !self.fallback() => match fsr {
-                Fsr::Ready => "Also choose NVIDIA DLSS in the game’s graphics settings".into(),
-                Fsr::Untested => "Not tested with this build of ffxivk, so it stays off".into(),
-                Fsr::NoLibrary => {
-                    format!(
-                        "Needs AMD’s {} beside the game’s program",
-                        renderer::UPSCALER
-                    )
+            Some(renderer::State::Ready { fsr, .. })
+                if !self.fallback() && self.renderer_problem().is_none() =>
+            {
+                match fsr {
+                    Fsr::Ready => "Also choose NVIDIA DLSS in the game’s graphics settings".into(),
+                    Fsr::Untested => "Not tested with this build of ffxivk, so it stays off".into(),
+                    Fsr::NoLibrary => {
+                        format!(
+                            "Needs AMD’s {} beside the game’s program",
+                            renderer::UPSCALER
+                        )
+                    }
                 }
-            },
+            }
             _ => "Only works while ffxivk draws the game".into(),
         };
         let fsr = setting_row(true, look)
