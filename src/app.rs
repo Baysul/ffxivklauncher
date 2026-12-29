@@ -1,10 +1,13 @@
 //! What the window shows, and what its buttons do. The layout is in `ui`.
 use crate::{
-    art, motion,
+    art::{self, Shown},
+    backdrops::{BACKDROPS, COLUMNS},
+    look::Look,
+    motion,
     proton::{self, Proton},
     renderer, secrets,
     session::{self, Event, Secret, Session},
-    settings::{self, Art, Settings},
+    settings::{self, Art, Settings, Theme},
     text_input::{InputEvent, Kind, TextInput},
     ui,
     words::{self, Notice},
@@ -13,7 +16,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyBinding,
-    PathPromptOptions, RenderImage, ScrollHandle, Subscription, Task, TitlebarOptions, Window,
+    PathPromptOptions, ScrollHandle, Subscription, Task, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use std::{
@@ -23,7 +26,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 // Public pages. None of these addresses says who opens them.
@@ -34,6 +37,15 @@ const PROTON_PLUS: &str = "https://flathub.org/apps/com.vysp3r.ProtonPlus";
 
 /// A game that ends sooner did not run properly.
 const TOO_SHORT: u64 = 60;
+
+/// How long one background takes to become another.
+pub const FADE: Duration = Duration::from_millis(450);
+/// The pointer can leave the picker this long without closing it.
+const GRACE: Duration = Duration::from_millis(300);
+/// A click this soon was meant for the closed picker, not for the background that is there now.
+const OPENING: Duration = Duration::from_millis(250);
+
+const LOADING: &str = "Downloading the background…";
 
 actions!(launcher, [TabNext, TabPrevious, Escape]);
 
@@ -62,6 +74,9 @@ pub enum Action {
     ToggleSteam,
     ToggleStill,
     PickArt(Art),
+    PickTheme(Theme),
+    OpenPicker,
+    ClosePicker,
     ChooseFolder,
     CheckRenderer,
     SaveAgain,
@@ -119,8 +134,13 @@ pub struct Progress {
 
 #[derive(Default)]
 pub struct Background {
-    pub frame: Option<Arc<RenderImage>>,
-    /// Said beside the switch in the settings.
+    pub shown: Option<Shown>,
+    /// The one before it, while the new one appears over it.
+    pub leaving: Option<Shown>,
+    /// How often it changed, so that each change is a new animation.
+    pub changes: usize,
+    fading: Option<Task<()>>,
+    /// Said in the settings and in the picker.
     pub note: Option<&'static str>,
     pub pictures: art::Pictures,
     /// Pictures are being downloaded.
@@ -129,6 +149,16 @@ pub struct Background {
     playing: Option<Task<()>>,
     /// Stops the download in progress.
     stop: Arc<AtomicBool>,
+}
+
+/// The button over the artwork that opens to all backgrounds.
+#[derive(Default)]
+pub struct Picker {
+    /// Since when.
+    pub open: Option<Instant>,
+    /// The background under the pointer or the keyboard's mark. It is shown larger.
+    pub at: Option<usize>,
+    closing: Option<Task<()>>,
 }
 
 pub struct Launcher {
@@ -181,6 +211,7 @@ pub struct Launcher {
     /// The window is gone or about to go, and the program waits for the game.
     running: bool,
     pub background: Background,
+    pub picker: Picker,
     /// The switch that was used last and how often, so that only it moves.
     pub flipped: (&'static str, usize),
     /// Invented data is shown: nothing is read, saved or started.
@@ -296,6 +327,7 @@ impl Launcher {
                 pictures: art::Pictures::cached(),
                 ..Default::default()
             },
+            picker: Picker::default(),
             flipped: ("", 0),
             demo: false,
             _inputs: inputs,
@@ -307,6 +339,13 @@ impl Launcher {
     /// The remembered account, unless another one is being typed.
     pub fn known(&self) -> Option<&str> {
         self.settings.account.as_deref().filter(|_| !self.switching)
+    }
+
+    /// The colours change together with the picture, which can take a moment to load.
+    pub fn look(&self) -> Look {
+        let shown = self.background.shown.as_ref();
+        let art = shown.map_or(self.settings.art, |shown| shown.art);
+        Look::new(self.settings.theme, art)
     }
 
     pub fn proton(&self) -> Option<&Proton> {
@@ -453,6 +492,9 @@ impl Launcher {
             self.act(Action::CloseMenu, window, cx);
             return;
         }
+        if self.picker_has_keys(window) {
+            self.act(Action::ClosePicker, window, cx);
+        }
         if back {
             window.focus_prev(cx);
         } else {
@@ -461,7 +503,7 @@ impl Launcher {
         // The settings are a little longer than the window.
         if self.page == Page::Settings {
             let focused = |id| self.handles.get(id).is_some_and(|h| h.is_focused(window));
-            if ["steam", "still", "thumbs", "folder"]
+            if ["steam", "still", "theme", "folder"]
                 .into_iter()
                 .any(focused)
             {
@@ -476,6 +518,8 @@ impl Launcher {
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_some() {
             self.act(Action::CloseMenu, window, cx);
+        } else if self.picker.open.is_some() {
+            self.act(Action::ClosePicker, window, cx);
         } else if self.page == Page::Settings {
             self.act(Action::CloseSettings, window, cx);
         } else if self.work.is_none() && self.switching && self.settings.account.is_some() {
@@ -521,6 +565,62 @@ impl Launcher {
         self.menu = Some(next);
         self.menu_scroll.scroll_to_item(next);
         cx.notify();
+        true
+    }
+
+    // The picker of backgrounds. It opens under the pointer, or with the keyboard.
+
+    pub fn hover_picker(&mut self, inside: bool, window: &Window, cx: &mut Context<Self>) {
+        self.picker.closing = None;
+        if inside {
+            self.picker.open.get_or_insert_with(Instant::now);
+        } else if !self.picker_has_keys(window) {
+            self.picker.closing = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(GRACE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.picker = Picker::default();
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    fn picker_has_keys(&self, window: &Window) -> bool {
+        let list = self.handles.get("backgrounds");
+        self.picker.open.is_some() && list.is_some_and(|list| list.is_focused(window))
+    }
+
+    pub fn mark_background(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.picker.at != Some(index) {
+            self.picker.at = Some(index);
+            cx.notify();
+        }
+    }
+
+    pub fn click_background(&mut self, art: Art, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.picker.open).is_some_and(|since| since.elapsed() >= OPENING) {
+            self.act(Action::PickArt(art), window, cx);
+        }
+    }
+
+    /// The arrows go through the two rows, and Enter takes the marked background.
+    pub fn picker_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let at = self.picker.at.unwrap_or(self.settings.art as usize);
+        let (row, column) = (at / COLUMNS, at % COLUMNS);
+        let (row, column) = match key {
+            "left" => (row, (column + COLUMNS - 1) % COLUMNS),
+            "right" => (row, (column + 1) % COLUMNS),
+            "up" | "down" => (1 - row, column),
+            "home" => (row, 0),
+            "end" => (row, COLUMNS - 1),
+            "enter" | "space" => {
+                self.act(Action::PickArt(BACKDROPS[at].art), window, cx);
+                return true;
+            }
+            _ => return false,
+        };
+        self.mark_background(row * COLUMNS + column, cx);
         true
     }
 
@@ -627,6 +727,23 @@ impl Launcher {
                     self.change(cx, |settings| settings.art = art);
                     self.load_art(cx);
                 }
+            }
+            Action::PickTheme(theme) => self.change(cx, |settings| settings.theme = theme),
+            Action::OpenPicker => {
+                self.picker.closing = None;
+                self.picker.open.get_or_insert_with(Instant::now);
+                if window.last_input_was_keyboard() {
+                    self.picker.at = Some(self.settings.art as usize);
+                    let list = self.handle("backgrounds", cx);
+                    window.focus(&list, cx);
+                }
+            }
+            Action::ClosePicker => {
+                if self.picker_has_keys(window) {
+                    let button = self.handle("picker", cx);
+                    window.focus(&button, cx);
+                }
+                self.picker = Picker::default();
             }
             Action::ChooseFolder => self.choose_folder(cx),
             Action::CheckRenderer => self.look_at_renderer(true, cx),
@@ -1269,7 +1386,7 @@ impl Launcher {
 
     /// Closes the window and leaves the program waiting for the game.
     fn hide(&mut self, cx: &mut Context<Self>) {
-        self.stop_art(cx);
+        self.drop_art(cx);
         if let Some(window) = self.window.take() {
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -1278,7 +1395,6 @@ impl Launcher {
     }
 
     fn reopen(&mut self, cx: &mut Context<Self>) {
-        self.running = false;
         if self.window.is_none() {
             let this = cx.entity();
             cx.defer(move |cx| open_window(&this, cx));
@@ -1288,7 +1404,7 @@ impl Launcher {
     /// Whether the window can close now. Says so in the window if not.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.running {
-            self.stop_art(cx);
+            self.drop_art(cx);
             self.window = None;
             return true;
         }
@@ -1340,31 +1456,107 @@ impl Launcher {
         .detach();
     }
 
-    fn stop_art(&mut self, cx: &mut Context<Self>) {
+    /// The last picture stays.
+    fn stop_art(&mut self) {
         self.background.stop.store(true, Ordering::Relaxed);
         self.background.playing = None;
         self.background.video = None;
         self.background.note = None;
-        if let Some(old) = self.background.frame.take() {
-            cx.drop_image(old, None);
+    }
+
+    /// Also frees the pictures, for the time that the game runs.
+    fn drop_art(&mut self, cx: &mut Context<Self>) {
+        self.stop_art();
+        self.background.fading = None;
+        self.picker = Picker::default();
+        let shown = self.background.shown.take();
+        for old in [shown, self.background.leaving.take()]
+            .into_iter()
+            .flatten()
+        {
+            cx.drop_image(old.image, None);
         }
+    }
+
+    /// Puts the picture of the chosen background in place of the one before.
+    fn show(&mut self, new: Shown, cx: &mut Context<Self>) {
+        let shown = self.background.shown.as_ref();
+        let known = shown.filter(|shown| shown.art == new.art);
+        // The first picture of the video may take the still picture's place, but nothing else.
+        let better = known.is_none_or(|shown| shown.is_still && !new.is_still);
+        if new.art != self.settings.art || !better {
+            return;
+        }
+        let background = &mut self.background;
+        let older = std::mem::replace(&mut background.leaving, background.shown.replace(new));
+        if let Some(older) = older {
+            cx.drop_image(older.image, None);
+        }
+        background.changes += 1;
+        if background.note == Some(LOADING) {
+            background.note = None;
+        }
+        background.fading = Some(cx.spawn(async move |this, cx| {
+            // A little longer, so that it is not missing in the last picture of the animation.
+            cx.background_executor().timer(FADE * 2).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(old) = this.background.leaving.take() {
+                    cx.drop_image(old.image, None);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn read_picture(&mut self, cx: &mut Context<Self>) {
+        let art = self.settings.art;
+        cx.spawn(async move |this, cx| {
+            let read = aside(move || art::read(art)).await.flatten();
+            let _ = this.update(cx, |this, cx| match read {
+                Ok(new) => this.show(new, cx),
+                Err(_) if this.background.fetching && this.settings.art == art => {
+                    this.background.note.get_or_insert(LOADING);
+                    cx.notify();
+                }
+                Err(_) => {}
+            });
+        })
+        .detach();
     }
 
     /// The logo and the still pictures, which are not part of the program.
     fn load_pictures(&mut self, cx: &mut Context<Self>) {
         self.background.pictures = art::Pictures::cached();
-        if self.background.pictures.complete() || self.background.fetching {
+        if self.demo || self.background.pictures.complete() || self.background.fetching {
             return;
         }
         self.background.fetching = true;
+        let chosen = self.settings.art;
+        let (tx, rx) = async_channel::unbounded();
         cx.spawn(async move |this, cx| {
-            let _ = aside(art::fetch_pictures).await;
+            let fetched = aside(move || art::fetch_pictures(chosen, &tx));
+            while rx.recv().await.is_ok() {
+                let gone = this.update(cx, |this, cx| {
+                    this.background.pictures = art::Pictures::cached();
+                    let shown = this.background.shown.as_ref();
+                    if shown.is_none_or(|shown| shown.art != this.settings.art) {
+                        this.read_picture(cx);
+                    }
+                    cx.notify();
+                });
+                if gone.is_err() {
+                    return;
+                }
+            }
+            let _ = fetched.await;
             let _ = this.update(cx, |this, cx| {
                 let background = &mut this.background;
                 background.fetching = false;
-                background.pictures = art::Pictures::cached();
-                if !background.pictures.complete() && background.note.is_none() {
-                    background.note = Some("The pictures couldn’t be downloaded");
+                if !background.pictures.complete()
+                    && background.note.is_none_or(|note| note == LOADING)
+                {
+                    background.note = Some("Some pictures couldn’t be downloaded");
                 }
                 cx.notify();
             });
@@ -1373,20 +1565,18 @@ impl Launcher {
     }
 
     fn load_art(&mut self, cx: &mut Context<Self>) {
-        if self.demo {
-            return;
-        }
-        self.stop_art(cx);
+        self.stop_art();
         self.load_pictures(cx);
+        self.read_picture(cx);
         cx.notify();
-        if self.settings.still_art {
+        let art = self.settings.art;
+        if self.demo || self.settings.still_art || !art::is_animated(art) {
             return;
         }
         if cx.reduce_motion() {
             self.background.note = Some("Your desktop asks for less motion, so it stands still");
             return;
         }
-        let art = self.settings.art;
         let stop = Arc::new(AtomicBool::new(false));
         self.background.stop = stop.clone();
         cx.spawn(async move |this, cx| {
@@ -1404,9 +1594,11 @@ impl Launcher {
                     aside(move || art::fetch(art, &|| stopped.load(Ordering::Relaxed))).await;
                 video = fetched.flatten().ok();
             }
+            let mut first = None;
             if can_play && video.is_some() {
                 // Without it, the still picture is shown until the video plays.
                 let _ = aside(move || art::save_first(art)).await;
+                first = aside(move || art::read(art)).await.flatten().ok();
             }
             let _ = this.update(cx, |this, cx| {
                 // Another one may have been chosen meanwhile.
@@ -1418,8 +1610,10 @@ impl Launcher {
                     (true, None) => Some("The animation couldn’t be downloaded"),
                     (true, Some(_)) => None,
                 };
+                if let Some(first) = first {
+                    this.show(first, cx);
+                }
                 this.background.video = video.filter(|_| can_play);
-                this.background.pictures = art::Pictures::cached();
                 cx.notify();
                 if let Some(window) = this.window {
                     let this = cx.entity();
@@ -1449,11 +1643,21 @@ impl Launcher {
         // One picture waits at most. Dropping the task ends the decoder.
         let (tx, rx) = async_channel::bounded(1);
         let decoder = aside(move || art::play(&video, &tx));
+        let art = self.settings.art;
         self.background.playing = Some(cx.spawn(async move |this, cx| {
             while let Ok(frame) = rx.recv().await {
                 let shown = this.update(cx, |this, cx| {
-                    if let Some(old) = this.background.frame.replace(frame) {
-                        cx.drop_image(old, None);
+                    let new = Shown {
+                        art,
+                        is_still: false,
+                        image: frame,
+                    };
+                    match &mut this.background.shown {
+                        Some(shown) if shown.art == art && !shown.is_still => {
+                            let old = std::mem::replace(shown, new);
+                            cx.drop_image(old.image, None);
+                        }
+                        _ => this.show(new, cx),
                     }
                     cx.notify();
                 });
@@ -1463,7 +1667,7 @@ impl Launcher {
             }
             if decoder.await.flatten().is_err() {
                 let _ = this.update(cx, |this, cx| {
-                    this.stop_art(cx);
+                    this.stop_art();
                     this.background.note = Some("The animation can’t be played");
                     cx.notify();
                 });

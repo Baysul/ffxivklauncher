@@ -1,5 +1,8 @@
 //! The artwork and the logo. They come from the official servers and are only kept in the cache.
-use crate::settings::{self, Art};
+use crate::{
+    backdrops::{BACKDROPS, Backdrop, about},
+    settings::{self, Art},
+};
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::RenderImage;
 use sha2::{Digest as _, Sha256};
@@ -9,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
@@ -35,8 +38,9 @@ struct Original {
     top: u32,
 }
 
-fn original(art: Art) -> Original {
-    match art {
+/// None: it is only a still picture.
+fn original(art: Art) -> Option<Original> {
+    Some(match art {
         Art::Erenville => Original {
             file: "Erenville%203x4.webm",
             size: 55_420_394,
@@ -58,52 +62,45 @@ fn original(art: Art) -> Original {
             width: 1280,
             top: 850,
         },
-    }
+        _ => return None,
+    })
+}
+
+pub fn is_animated(art: Art) -> bool {
+    original(art).is_some()
 }
 
 /// A file that is used as it comes from the network.
 struct Picture {
     /// Its name in the cache.
-    name: &'static str,
-    url: &'static str,
+    name: String,
+    url: String,
     size: u64,
     sha256: &'static str,
 }
 
-const LOGO: Picture = Picture {
-    name: "logo.png",
-    url: "https://shared.steamstatic.com/store_item_assets/steam/apps/39210/logo.png",
-    size: 85_607,
-    sha256: "1b8b5430feeeabbe0c5b6cab7005a8af5a66479f15a2136dafa005da2ca04a15",
-};
+fn logo() -> Picture {
+    Picture {
+        name: "logo.png".into(),
+        url: "https://shared.steamstatic.com/store_item_assets/steam/apps/39210/logo.png".into(),
+        size: 85_607,
+        sha256: "1b8b5430feeeabbe0c5b6cab7005a8af5a66479f15a2136dafa005da2ca04a15",
+    }
+}
 
-/// The still pictures of the Korean launcher that belong to the videos.
 fn still(art: Art) -> Picture {
-    match art {
-        Art::Erenville => Picture {
-            name: "still-Erenville.jpg",
-            url: "https://image.ff14.co.kr/launcher/2026/img/bg/261124/Dark_BG_11.jpg",
-            size: 797_805,
-            sha256: "e66c4548cdf245e0f7b22c8d05dab6a278026be737303742b9a60977e721329b",
-        },
-        Art::Graha => Picture {
-            name: "still-Graha.jpg",
-            url: "https://image.ff14.co.kr/launcher/2026/img/bg/261124/Light_BG_11.jpg",
-            size: 742_750,
-            sha256: "6847ebc079bdf3960caf002d26d60e7b91fd91ca46c88de1b1da9a2a8f7b42c2",
-        },
-        Art::Krile => Picture {
-            name: "still-Krile.jpg",
-            url: "https://image.ff14.co.kr/launcher/2026/img/bg/261124/Dark_BG_12.jpg",
-            size: 1_707_681,
-            sha256: "9172b57d00fc776e8c5feca36a15f94e41cba08fb36c935c970bed15d4fed9e3",
-        },
+    let about = about(art);
+    Picture {
+        name: format!("still-{art:?}.jpg"),
+        url: format!("{SOURCE}{}", about.file),
+        size: about.size,
+        sha256: about.sha256,
     }
 }
 
 impl Picture {
     fn cached(&self) -> Option<PathBuf> {
-        let path = folder().join(self.name);
+        let path = folder().join(&self.name);
         let size = fs::metadata(&path).map_or(0, |file| file.len());
         (size == self.size).then_some(path)
     }
@@ -114,73 +111,135 @@ impl Picture {
         }
         settings::create_dir(&folder())?;
         let never = AtomicBool::new(false);
-        let mut file = download(self.url, self.size, self.sha256, &never)?;
+        let mut file = download(&self.url, self.size, self.sha256, &never)?;
         let mut named = NamedTempFile::new_in(folder())?;
         io::copy(&mut file, &mut named)?;
-        named.persist(folder().join(self.name))?;
+        named.persist(folder().join(&self.name))?;
         Ok(())
     }
+}
+
+/// The width of the small versions of the still pictures.
+pub const SMALL: u32 = 640;
+
+/// For the picker: reading 24 pictures in full would take long and fill the memory.
+fn small_name(art: Art) -> PathBuf {
+    folder().join(format!("small-{art:?}.jpg"))
+}
+
+/// Downloads the picture and makes its small version, as far as they are missing.
+fn fetch_still(art: Art) -> Result<()> {
+    let picture = still(art);
+    picture.fetch()?;
+    let small = small_name(art);
+    if is_filled(&small) {
+        return Ok(());
+    }
+    let whole = image::open(folder().join(&picture.name))?;
+    let filter = image::imageops::FilterType::CatmullRom;
+    let mut named = NamedTempFile::new_in(folder())?;
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut named, 90);
+    whole
+        .resize(SMALL, SMALL, filter)
+        .into_rgb8()
+        .write_with_encoder(encoder)?;
+    named.persist(small)?;
+    Ok(())
+}
+
+fn is_filled(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|file| file.len() > 0)
 }
 
 /// The pictures that are in the cache.
 #[derive(Clone, Default)]
 pub struct Pictures {
     pub logo: Option<PathBuf>,
-    stills: [Option<PathBuf>; 3],
-    /// The first picture of each video, so that nothing jumps when it starts to play.
-    firsts: [Option<PathBuf>; 3],
+    smalls: Vec<Option<PathBuf>>,
 }
 
 impl Pictures {
     /// Only asks for the files' sizes, so it can be called while drawing.
     pub fn cached() -> Self {
-        const ALL: [Art; 3] = [Art::Erenville, Art::Graha, Art::Krile];
+        let small = |about: &Backdrop| {
+            still(about.art).cached()?;
+            Some(small_name(about.art)).filter(|path| is_filled(path))
+        };
         Self {
-            logo: LOGO.cached(),
-            stills: ALL.map(|art| still(art).cached()),
-            firsts: ALL.map(|art| {
-                let path = first_name(&cached(art)?);
-                let size = fs::metadata(&path).map_or(0, |file| file.len());
-                (size > 0).then_some(path)
-            }),
+            logo: logo().cached(),
+            smalls: BACKDROPS.iter().map(small).collect(),
         }
     }
 
-    /// For the small preview.
-    pub fn still(&self, art: Art) -> Option<&Path> {
-        self.stills[art as usize].as_deref()
-    }
-
-    /// For the window, while the video does not play.
-    pub fn behind(&self, art: Art) -> Option<&Path> {
-        self.firsts[art as usize]
-            .as_deref()
-            .or_else(|| self.still(art))
+    pub fn small(&self, art: Art) -> Option<&Path> {
+        self.smalls.get(art as usize)?.as_deref()
     }
 
     /// Whether nothing has to be downloaded.
     pub fn complete(&self) -> bool {
-        self.logo.is_some() && self.stills.iter().all(Option::is_some)
+        self.logo.is_some() && self.smalls.iter().all(Option::is_some)
     }
 }
 
-/// Downloads the logo and the still pictures that are missing, 3 MB in all. Blocking.
-pub fn fetch_pictures() {
-    let missing = [
-        LOGO,
-        still(Art::Erenville),
-        still(Art::Graha),
-        still(Art::Krile),
-    ];
+/// Downloads the logo and the still pictures that are missing, 20 MB in all, and reports each one.
+/// The chosen one comes first. Blocking; stops when nobody listens anymore.
+pub fn fetch_pictures(chosen: Art, arrived: &async_channel::Sender<()>) {
+    let report = |name: &str, result: Result<()>| {
+        if let Err(error) = result {
+            eprintln!("{name} cannot be downloaded: {error:#}");
+        }
+        arrived.send_blocking(()).is_ok()
+    };
     thread::scope(|scope| {
-        for picture in &missing {
+        scope.spawn(|| report("The logo", logo().fetch()));
+        report("The background", fetch_still(chosen));
+    });
+    let others = BACKDROPS.iter().filter(|about| about.art != chosen);
+    let others = Mutex::new(others);
+    let next = || others.lock().ok()?.next();
+    thread::scope(|scope| {
+        for _ in 0..4 {
             scope.spawn(|| {
-                if let Err(error) = picture.fetch() {
-                    eprintln!("{} cannot be downloaded: {error:#}", picture.name);
+                while let Some(about) = next() {
+                    if !report(about.name, fetch_still(about.art)) {
+                        return;
+                    }
                 }
             });
         }
     });
+}
+
+/// The picture for the window while the video does not play, ready to be drawn. Blocking.
+///
+/// If there is a video, it is its first picture, so that nothing jumps when it starts.
+pub fn read(art: Art) -> Result<Shown> {
+    let first = cached(art).map(|video| first_name(&video));
+    let first = first.filter(|path| is_filled(path));
+    let is_still = first.is_none();
+    let path = match first {
+        Some(path) => path,
+        None => still(art).cached().context("not downloaded yet")?,
+    };
+    let mut picture = image::open(path)?.into_rgba8();
+    for pixel in picture.pixels_mut() {
+        // GPUI wants blue first.
+        pixel.0.swap(0, 2);
+    }
+    Ok(Shown {
+        art,
+        is_still,
+        image: Arc::new(RenderImage::new([image::Frame::new(picture)])),
+    })
+}
+
+/// What fills the window.
+#[derive(Clone)]
+pub struct Shown {
+    pub art: Art,
+    /// The whole picture. The videos are cut to the window already.
+    pub is_still: bool,
+    pub image: Arc<RenderImage>,
 }
 
 /// Saves the first picture of the video in the cache, if that has not been done. Blocking.
@@ -189,7 +248,7 @@ pub fn save_first(art: Art) -> Result<()> {
         return Ok(());
     };
     let path = first_name(&video);
-    if fs::metadata(&path).is_ok_and(|file| file.len() > 0) {
+    if is_filled(&path) {
         return Ok(());
     }
     let named = NamedTempFile::new_in(folder())?;
@@ -228,7 +287,7 @@ pub fn can_play() -> bool {
 pub fn cached(art: Art) -> Option<PathBuf> {
     small_versions(art).into_iter().find(|path| {
         let size = fs::metadata(path).map_or(0, |file| file.len());
-        size > 0 && file_name(path) == small_name(art, size)
+        size > 0 && file_name(path) == video_name(art, size)
     })
 }
 
@@ -237,7 +296,9 @@ pub fn fetch(art: Art, cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
     if let Some(path) = cached(art) {
         return Ok(path);
     }
+    let original = original(art).context("This background does not move")?;
     ensure!(can_play(), NO_FFMPEG);
+    let (width, top) = (original.width, original.top);
     settings::create_dir(&folder())?;
     // On a thread of its own, because a read from the network can take long to give up.
     let stop = Arc::new(AtomicBool::new(false));
@@ -247,7 +308,7 @@ pub fn fetch(art: Art, cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
         move || {
             let Original {
                 file, size, sha256, ..
-            } = original(art);
+            } = original;
             sender.send(download(&format!("{SOURCE}{file}"), size, sha256, &stop))
         }
     })?;
@@ -262,7 +323,7 @@ pub fn fetch(art: Art, cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
             Err(RecvTimeoutError::Disconnected) => bail!("The download ended without a result"),
         }
     };
-    let small = cut(video, &original(art), cancelled)?;
+    let small = cut(video, width, top, cancelled)?;
     keep(art, small)
 }
 
@@ -299,9 +360,8 @@ fn download(url: &str, right_size: u64, sha256: &str, stop: &AtomicBool) -> Resu
 }
 
 /// Keeps the whole length and the 30 frames per second: the originals are made to loop.
-fn cut(video: File, original: &Original, cancelled: &dyn Fn() -> bool) -> Result<File> {
+fn cut(video: File, width: u32, top: u32, cancelled: &dyn Fn() -> bool) -> Result<File> {
     let small = tempfile::tempfile_in(folder())?;
-    let (width, top) = (original.width, original.top);
     let filter = format!("scale={width}:-2:flags=lanczos,crop={WIDTH}:{HEIGHT}:0:{top}");
     let mut child = ffmpeg()
         .args(["-y", "-i", "pipe:0", "-map", "0:v:0", "-vf", &filter])
@@ -335,7 +395,7 @@ fn keep(art: Art, mut small: File) -> Result<PathBuf> {
     let size = io::copy(&mut small, &mut named)?;
     ensure!(size > 0, "FFmpeg made an empty file");
     named.as_file().sync_all()?;
-    let path = folder().join(small_name(art, size));
+    let path = folder().join(video_name(art, size));
     named.persist(&path)?;
     for old in old.iter().filter(|old| **old != path) {
         let _ = fs::remove_file(old);
@@ -348,7 +408,7 @@ fn folder() -> PathBuf {
 }
 
 /// With the size in the name, a file that was cut off is noticed.
-fn small_name(art: Art, size: u64) -> String {
+fn video_name(art: Art, size: u64) -> String {
     format!("{art:?}-{CUT}-{size}.mp4")
 }
 

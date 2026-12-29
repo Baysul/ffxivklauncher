@@ -2,13 +2,16 @@
 //!
 //! Adapted from GPUI 0.3's `examples/input.rs` (Apache-2.0). Added: hidden text, a digits-only
 //! kind, scrolling of long text, and events for the owner.
-use crate::ui::{WAIT, WHITE, r, ring};
+use crate::{
+    look::Look,
+    ui::{r, ring},
+};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     Role, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    actions, div, fill, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -723,6 +726,7 @@ impl Element for TextElement {
             .text_system()
             .shape_line(text, font_size, &runs, None);
 
+        let look = *cx.global::<Look>();
         // Keep the cursor inside the field by shifting long text left.
         let cursor = line.x_for_index(input.to_display(input.cursor_offset()));
         let width = bounds.size.width - px(2.);
@@ -737,14 +741,14 @@ impl Element for TextElement {
                 point(left + cursor, bounds.top()),
                 size(px(1.5), bounds.size.height),
             );
-            (None, Some(fill(bar, rgb(WHITE))))
+            (None, Some(fill(bar, look.ink())))
         } else {
             let x = |offset| left + line.x_for_index(input.to_display(offset));
             let chosen = Bounds::from_corners(
                 point(x(input.selected_range.start), bounds.top()),
                 point(x(input.selected_range.end), bounds.bottom()),
             );
-            (Some(fill(chosen, rgba(0xffff_ff4d))), None)
+            (Some(fill(chosen, look.ink_at(0x4d))), None)
         };
         PrepaintState {
             line: Some(line),
@@ -800,6 +804,7 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = *cx.global::<Look>();
         let focused = self.focus_handle.is_focused(window);
         let (role, value) = match self.kind {
             // Its content is not given to screen readers, shown or not.
@@ -852,15 +857,19 @@ impl Render for TextInput {
             .rounded(r(9.))
             .border_1()
             .border_color(if self.problem.is_some() {
-                rgb(WAIT)
+                look.wait
             } else {
-                rgba(0xffff_ff6b)
+                look.border
             })
-            .bg(rgba(if focused { 0xffff_ff1c } else { 0xffff_ff12 }))
+            .bg(if focused && !look.light {
+                look.wash(0x1c)
+            } else {
+                look.card
+            })
             .text_size(r(15.))
             .child(TextElement { input: cx.entity() })
             // The outline covers the border, which is 1 px wide.
-            .when(focused, |s| s.child(ring(-2., 10.)))
+            .when(focused, |s| s.child(ring(-2., 10., &look)))
     }
 }
 

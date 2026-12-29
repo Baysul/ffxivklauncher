@@ -9,12 +9,43 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+/// The backgrounds, in the order of `backdrops::BACKDROPS`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum Art {
+    WhiteMage,
+    Chocobos,
+    Dragon,
+    Manacutters,
+    RedMage,
+    Monks,
+    SinEater,
+    Yshtola,
+    Alisaie,
+    Alphinaud,
+    Viper,
+    Graha,
+    Warrior,
+    BlackMage,
+    Astrologian,
+    Dragoon,
+    Samurai,
+    Zenos,
+    DarkKnight,
+    Thancred,
+    Paladin,
+    Venat,
+    Krile,
     #[default]
     Erenville,
-    Graha,
-    Krile,
+}
+
+/// Where the window's colours come from.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Theme {
+    Light,
+    Dark,
+    #[default]
+    Background,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -28,6 +59,7 @@ pub struct Settings {
     /// AMD's upscaler in place of NVIDIA's, if the renderer has it.
     pub fsr: bool,
     pub art: Art,
+    pub theme: Theme,
     pub still_art: bool,
     /// The last Square Enix ID, if "Remember me" was on. Its password is in the keyring.
     pub account: Option<String>,

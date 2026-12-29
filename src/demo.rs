@@ -1,11 +1,12 @@
 //! Shows a state with invented data, for looking at the layout. Not in release builds.
+//! Only the pictures in the cache are real.
 //! `ffxivk-launcher --show signin,Graha`
 use crate::{
     app::{Game, Launcher, Page, Progress, Work},
     proton::Proton,
     renderer::{Fsr, State},
     session::{ErrorCode, Step},
-    settings::Art,
+    settings::{Art, Theme},
     words::{self, Notice},
 };
 use gpui::Context;
@@ -69,10 +70,14 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         item: 2,
         items: 4,
     };
+    // Every background by its name in the settings file.
+    if let Ok(art) = serde_json::from_value::<Art>(state.into()) {
+        this.settings.art = art;
+        return;
+    }
     match state {
-        "Erenville" => this.settings.art = Art::Erenville,
-        "Graha" => this.settings.art = Art::Graha,
-        "Krile" => this.settings.art = Art::Krile,
+        "light" => this.settings.theme = Theme::Light,
+        "dark" => this.settings.theme = Theme::Dark,
         "back" => known(this),
         "fallback" => {
             known(this);

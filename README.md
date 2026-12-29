@@ -46,7 +46,7 @@ For AMD FSR 4, turn it on in the launcher's settings, then choose NVIDIA DLSS in
 - With "Remember me", it is saved in KWallet or GNOME Keyring after a login that worked. Without it, it is only kept in memory.
 - It is never written to a file or a log. The same goes for the one-time password.
 
-The login itself is done by [XIVLauncher](https://github.com/goatcorp/FFXIVQuickLauncher)'s code. Like XIVLauncher, the launcher also contacts its developers' servers, for Dalamud and to learn whether logins are safe at the moment. The backgrounds come from the Korean game site (3 MB of pictures at the first start, and 44 to 106 MB once for each animated one you choose), and the logo comes from Steam.
+The login itself is done by [XIVLauncher](https://github.com/goatcorp/FFXIVQuickLauncher)'s code. Like XIVLauncher, the launcher also contacts its developers' servers, for Dalamud and to learn whether logins are safe at the moment. The backgrounds come from the Korean game site (20 MB of pictures at the first start, and 44 to 106 MB once for each of the three animated ones, if you choose it), and the logo comes from Steam.
 
 ## What it changes on your computer
 

@@ -1,8 +1,10 @@
 //! Starts Final Fantasy XIV with the ffxivk renderer.
 mod app;
 mod art;
+mod backdrops;
 #[cfg(debug_assertions)]
 mod demo;
+mod look;
 mod motion;
 mod proton;
 mod renderer;
