@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- Login, patches, Dalamud and starting the game, on XIVLauncher's code. Build it with build.sh. -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+        <SelfContained>true</SelfContained>
+        <AssemblyName>ffxivk-session</AssemblyName>
+        <RootNamespace>Ffxivk.Session</RootNamespace>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <EnableDefaultItems>false</EnableDefaultItems>
+        <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+        <!-- Without ICU, which would have to be installed. XIVLauncher asks for the culture en-US by name. -->
+        <InvariantGlobalization>true</InvariantGlobalization>
+        <PredefinedCulturesOnly>false</PredefinedCulturesOnly>
+        <!-- The version of XIVLauncher that this is built on, for Dalamud's troubleshooting data. -->
+        <XivLauncherVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)xivlauncher/version.txt').Trim())</XivLauncherVersion>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Compile Include="src/**/*.cs" />
+        <AssemblyMetadata Include="XivLauncherVersion" Value="$(XivLauncherVersion)" />
+        <ProjectReference Include="xivlauncher/src/XIVLauncher.Common.Unix/XIVLauncher.Common.Unix.csproj" />
+        <ProjectReference Include="xivlauncher/lib/FFXIVQuickLauncher/src/XIVLauncher.Common/XIVLauncher.Common.csproj" />
+        <None Include="xivlauncher/src/XIVLauncher.Core/libsteam_api64.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="libsteam_api64.so" />
+    </ItemGroup>
+</Project>

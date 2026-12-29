@@ -1,0 +1,38 @@
+[package]
+name = "ffxivk-launcher"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+description = "Starts Final Fantasy XIV on Linux with the ffxivk renderer"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# The Secret Service. GPUI already brings it in with these features.
+oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+rustix = { version = "1", features = ["process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.3"
+smol = "2"
+tempfile = "3.27.0"
+unicode-segmentation = "1.14.0"
+# Reads the desktop's setting for reduced motion. GPUI already brings it in.
+zbus = { version = "6.9", default-features = false, features = ["default-rt"] }
+zeroize = "1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

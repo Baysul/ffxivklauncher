@@ -1,0 +1,3 @@
+[submodule "helper/xivlauncher"]
+	path = helper/xivlauncher
+	url = https://github.com/rankynbass/XIVLauncher.Core.git

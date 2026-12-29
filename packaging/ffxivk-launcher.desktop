@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ffxivk launcher
+GenericName=Game Launcher
+Comment=Play Final Fantasy XIV with the ffxivk renderer
+Exec=ffxivk-launcher
+Icon=ffxivk-launcher
+Terminal=false
+Categories=Game;
+StartupNotify=true
+StartupWMClass=ffxivk-launcher

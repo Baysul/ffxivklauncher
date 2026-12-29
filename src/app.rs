@@ -1,0 +1,1582 @@
+//! What the window shows, and what its buttons do. The layout is in `ui`.
+use crate::{
+    art, motion,
+    proton::{self, Proton},
+    renderer, secrets,
+    session::{self, Event, Secret, Session},
+    settings::{self, Art, Settings},
+    text_input::{InputEvent, Kind, TextInput},
+    ui,
+    words::{self, Notice},
+    xivlauncher::{self, Defaults},
+};
+use anyhow::{Context as _, Result};
+use gpui::{
+    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyBinding,
+    PathPromptOptions, RenderImage, ScrollHandle, Subscription, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, prelude::*, px, size,
+};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+// Public pages. None of these addresses says who opens them.
+const HELP: &str = "https://support.na.square-enix.com/main.php?id=496&la=1";
+const MOG_STATION: &str = "https://sqex.to/Msp";
+const LODESTONE: &str = "https://na.finalfantasyxiv.com/lodestone/news/category/2";
+const PROTON_PLUS: &str = "https://flathub.org/apps/com.vysp3r.ProtonPlus";
+
+/// A game that ends sooner did not run properly.
+const TOO_SHORT: u64 = 60;
+
+actions!(launcher, [TabNext, TabPrevious, Escape]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Play,
+    /// DXVK draws the game this once.
+    PlayWithFallback,
+    Cancel,
+    ToggleRemember,
+    ShowPassword,
+    SwitchAccount,
+    /// The remembered account, but with a typed password.
+    TypePassword,
+    /// Back to the remembered account.
+    KnownAccount,
+    OpenSettings,
+    CloseSettings,
+    OpenMenu,
+    CloseMenu,
+    PickProton(usize),
+    MoreProtons,
+    ToggleFallback,
+    ToggleOverlay,
+    ToggleSteam,
+    ToggleStill,
+    PickArt(Art),
+    ChooseFolder,
+    CheckRenderer,
+    SaveAgain,
+    OpenLog,
+    Help,
+    MogStation,
+    Lodestone,
+    StartSteam,
+    Minimize,
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Login,
+    Settings,
+}
+
+/// What is known about the game folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Game {
+    Looking,
+    Found,
+    Missing,
+}
+
+/// Shown in place of the form from the main button until the game runs.
+#[derive(Clone, Default)]
+pub struct Work {
+    pub title: &'static str,
+    pub note: &'static str,
+    pub can_cancel: bool,
+    /// The game's files are being written, and stopping is not safe.
+    pub patching: bool,
+    pub cancelling: bool,
+    /// Closing the window was refused.
+    pub refused: bool,
+    pub progress: Option<Progress>,
+    /// The game runs, but something could not be saved.
+    pub notice: Option<Notice>,
+    /// DXVK draws this game, whatever the settings say.
+    pub fallback: bool,
+    /// The name of the Proton build that this game gets. The settings can change meanwhile.
+    pub proton: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    pub speed: u64,
+    pub item: u32,
+    pub items: u32,
+}
+
+#[derive(Default)]
+pub struct Background {
+    pub frame: Option<Arc<RenderImage>>,
+    /// Said beside the switch in the settings.
+    pub note: Option<&'static str>,
+    pub pictures: art::Pictures,
+    /// Pictures are being downloaded.
+    fetching: bool,
+    video: Option<PathBuf>,
+    playing: Option<Task<()>>,
+    /// Stops the download in progress.
+    stop: Arc<AtomicBool>,
+}
+
+pub struct Launcher {
+    /// Holds the focus while no control has it, so that keys still work.
+    pub root: FocusHandle,
+    handles: HashMap<&'static str, FocusHandle>,
+    pub drag_start: Option<gpui::Point<gpui::Pixels>>,
+    pub scroll: ScrollHandle,
+    pub menu_scroll: ScrollHandle,
+    window: Option<AnyWindowHandle>,
+
+    pub settings: Settings,
+    defaults: Defaults,
+    pub game_dir: Option<PathBuf>,
+    pub game: Game,
+    /// None until the first look.
+    pub protons: Option<Vec<Proton>>,
+    pub renderer: Option<renderer::State>,
+    /// The renderer's files were looked at again on request, and nothing changed.
+    pub renderer_checked: bool,
+    /// They are being looked at on request.
+    pub renderer_looking: bool,
+    /// The overlay needs it.
+    pub mangohud: bool,
+    pub login_closed: bool,
+
+    pub page: Page,
+    /// The marked line of the Proton menu while it is open.
+    pub menu: Option<usize>,
+    pub id: Entity<TextInput>,
+    pub password: Entity<TextInput>,
+    pub otp: Entity<TextInput>,
+    pub remember: bool,
+    /// The sign-in form is open although an account is remembered.
+    pub switching: bool,
+    /// The typed password was wrong, so its field comes first.
+    retype: bool,
+    /// Enter is held down since it was used to log in. Repeats of the key must not log in again.
+    enter_down: bool,
+    enter_released: Option<Task<()>>,
+    pub notice: Option<Notice>,
+    pub settings_notice: Option<Notice>,
+    pub save_error: Option<String>,
+    saving: bool,
+    pub work: Option<Work>,
+    session: Option<Session>,
+    playing: Option<Task<()>>,
+    /// Empties the password field some time after the game has started.
+    forgetting: Option<Task<()>>,
+    /// The window is gone or about to go, and the program waits for the game.
+    running: bool,
+    pub background: Background,
+    /// The switch that was used last and how often, so that only it moves.
+    pub flipped: (&'static str, usize),
+    /// Invented data is shown: nothing is read, saved or started.
+    demo: bool,
+    _inputs: [Subscription; 3],
+}
+
+/// Runs something that can block on its own thread: a locked wallet can take minutes.
+fn aside<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = Result<T>> {
+    let (tx, rx) = async_channel::bounded(1);
+    let started = std::thread::Builder::new().spawn(move || {
+        // Nobody may be waiting anymore.
+        let _ = tx.send_blocking(work());
+    });
+    async move {
+        started?;
+        rx.recv().await.context("The work stopped early")
+    }
+}
+
+/// What a scan of the computer found.
+struct Found {
+    defaults: Defaults,
+    game_dir: Option<PathBuf>,
+    is_game: bool,
+    protons: Vec<Proton>,
+    mangohud: bool,
+}
+
+fn look(settings: &Settings) -> Found {
+    let defaults = xivlauncher::defaults();
+    let game_dir = settings.game_dir.clone().or(defaults.game_dir.clone());
+    Found {
+        is_game: game_dir.as_deref().is_some_and(xivlauncher::is_game_dir),
+        game_dir,
+        protons: proton::installed(),
+        mangohud: is_installed("mangohud"),
+        defaults,
+    }
+}
+
+fn is_installed(program: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(program).is_file())
+}
+
+/// The folder itself, or the one around or inside it that people choose by mistake.
+fn game_folder(chosen: &Path) -> Option<PathBuf> {
+    [
+        Some(chosen.to_path_buf()),
+        chosen.parent().map(Path::to_path_buf),
+        Some(chosen.join("FINAL FANTASY XIV Online")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|dir| xivlauncher::is_game_dir(dir))
+}
+
+impl Launcher {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let id = cx.new(|cx| TextInput::new(Kind::Plain, "Square Enix ID", cx));
+        let password = cx.new(|cx| TextInput::new(Kind::Secret, "Password", cx));
+        let otp = cx.new(|cx| TextInput::new(Kind::Digits(6), "One-time password", cx));
+        let inputs = [&id, &password, &otp].map(|input| {
+            cx.subscribe(input, |this, _, event, cx| match event {
+                InputEvent::Submitted => {
+                    if this.enter_pressed() {
+                        this.play(false, cx);
+                    }
+                }
+                InputEvent::Changed => cx.notify(),
+            })
+        });
+        Self {
+            root: cx.focus_handle(),
+            handles: HashMap::new(),
+            drag_start: None,
+            scroll: ScrollHandle::default(),
+            menu_scroll: ScrollHandle::default(),
+            window: None,
+            settings: Settings::default(),
+            defaults: Defaults::default(),
+            game_dir: None,
+            game: Game::Looking,
+            protons: None,
+            renderer: None,
+            renderer_checked: false,
+            renderer_looking: false,
+            mangohud: true,
+            login_closed: false,
+            page: Page::Login,
+            menu: None,
+            id,
+            password,
+            otp,
+            remember: true,
+            switching: false,
+            retype: false,
+            enter_down: false,
+            enter_released: None,
+            notice: None,
+            settings_notice: None,
+            save_error: None,
+            saving: false,
+            work: None,
+            session: None,
+            playing: None,
+            forgetting: None,
+            running: false,
+            background: Background {
+                pictures: art::Pictures::cached(),
+                ..Default::default()
+            },
+            flipped: ("", 0),
+            demo: false,
+            _inputs: inputs,
+        }
+    }
+
+    // What is shown.
+
+    /// The remembered account, unless another one is being typed.
+    pub fn known(&self) -> Option<&str> {
+        self.settings.account.as_deref().filter(|_| !self.switching)
+    }
+
+    pub fn proton(&self) -> Option<&Proton> {
+        let protons = self.protons.as_ref()?;
+        [&self.settings.proton, &self.defaults.proton]
+            .into_iter()
+            .flatten()
+            .find_map(|dir| protons.iter().find(|p| p.dir == *dir))
+            .or(protons.first())
+    }
+
+    /// The build chosen here was removed since.
+    pub fn proton_gone(&self) -> bool {
+        self.settings.proton.as_ref().is_some_and(|dir| {
+            let protons = self.protons.as_deref().unwrap_or_default();
+            !protons.is_empty() && protons.iter().all(|p| p.dir != *dir)
+        })
+    }
+
+    /// Whether the player chose DXVK, for good or for the game that is starting.
+    pub fn fallback(&self) -> bool {
+        self.settings.use_fallback || self.work.as_ref().is_some_and(|work| work.fallback)
+    }
+
+    pub fn steam(&self) -> bool {
+        self.settings
+            .steam
+            .or(self.defaults.steam)
+            .unwrap_or_else(|| {
+                self.game_dir
+                    .as_ref()
+                    .is_some_and(|dir| dir.iter().any(|part| part == "steamapps"))
+            })
+    }
+
+    pub fn renderer_dir(&self) -> String {
+        self.settings
+            .renderer_dir
+            .as_deref()
+            .map_or_else(|| "~/.local/share/ffxivk/renderer".into(), ui::tilde)
+    }
+
+    /// The one notice above the fields: what just happened, or what stands in the way of playing.
+    pub fn notice(&self) -> Option<Notice> {
+        if self.notice.is_some() {
+            return self.notice.clone();
+        }
+        if self.game == Game::Missing {
+            return Some(words::no_game());
+        }
+        if self.protons.as_ref().is_some_and(Vec::is_empty) {
+            return Some(words::no_proton());
+        }
+        if self.save_error.is_some() {
+            return self.save_notice();
+        }
+        if self.login_closed {
+            return Some(words::maintenance());
+        }
+        if let Some(renderer::State::Unsupported { game_version }) = &self.renderer
+            && !self.fallback()
+        {
+            let text = if self.renderer_checked {
+                format!(
+                    "Nothing newer is in {}. Until then, DXVK draws version {game_version}.",
+                    self.renderer_dir()
+                )
+            } else {
+                format!(
+                    "ffxivk can’t draw version {game_version} yet, so DXVK does. The files of a \
+                     newer ffxivk go into {}.",
+                    self.renderer_dir()
+                )
+            };
+            return Some(
+                Notice::new("Using the fallback for now", text)
+                    .link(self.look_again_title(), Action::CheckRenderer),
+            );
+        }
+        None
+    }
+
+    /// The button that looks at the renderer's files.
+    pub fn look_again_title(&self) -> &'static str {
+        if self.renderer_looking {
+            "Looking…"
+        } else {
+            "Look again"
+        }
+    }
+
+    pub fn save_notice(&self) -> Option<Notice> {
+        self.save_error.as_ref().map(|reason| {
+            Notice::new(
+                "Your settings couldn’t be saved",
+                format!("They only count until you close the launcher. {reason}"),
+            )
+            .link("Try again", Action::SaveAgain)
+        })
+    }
+
+    // Focus.
+
+    pub fn handle(&mut self, id: &'static str, cx: &mut Context<Self>) -> FocusHandle {
+        self.handles
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    /// Starts at the field that has to be filled next.
+    fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = if self.work.is_some() {
+            self.root.clone()
+        } else if self.page == Page::Settings {
+            self.handle("back", cx)
+        } else if self.known().is_some() {
+            self.otp.focus_handle(cx)
+        } else if self.id.read(cx).text().is_empty() {
+            self.id.focus_handle(cx)
+        } else if self.retype || self.password.read(cx).text().is_empty() {
+            self.password.focus_handle(cx)
+        } else {
+            self.otp.focus_handle(cx)
+        };
+        window.focus(&field, cx);
+    }
+
+    /// The same, from where the window is not at hand.
+    fn focus_later(&self, cx: &mut Context<Self>) {
+        let (Some(window), this) = (self.window, cx.entity()) else {
+            return;
+        };
+        cx.defer(move |cx| {
+            // The window can be gone by now.
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| this.focus_first(window, cx));
+            });
+        });
+    }
+
+    pub fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            self.act(Action::CloseMenu, window, cx);
+            return;
+        }
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        // The settings are a little longer than the window.
+        if self.page == Page::Settings {
+            let focused = |id| self.handles.get(id).is_some_and(|h| h.is_focused(window));
+            if ["steam", "still", "thumbs", "folder"]
+                .into_iter()
+                .any(focused)
+            {
+                self.scroll.scroll_to_bottom();
+            } else {
+                self.scroll.set_offset(gpui::Point::default());
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            self.act(Action::CloseMenu, window, cx);
+        } else if self.page == Page::Settings {
+            self.act(Action::CloseSettings, window, cx);
+        } else if self.work.is_none() && self.switching && self.settings.account.is_some() {
+            self.act(Action::KnownAccount, window, cx);
+        }
+    }
+
+    /// Whether Enter was really pressed. X11 does not say that a key only repeats.
+    pub fn enter_pressed(&mut self) -> bool {
+        self.enter_released = None;
+        !std::mem::replace(&mut self.enter_down, true)
+    }
+
+    pub fn enter_released(&mut self, cx: &mut Context<Self>) {
+        // On X11 a repeating key can also seem to be released, and is pressed again at once.
+        self.enter_released = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let _ = this.update(cx, |this, _| this.enter_down = false);
+        }));
+    }
+
+    /// Up, down, Home and End in the Proton menu, whose last line is "Get more versions…".
+    pub fn menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.menu else { return false };
+        let last = self.protons.as_ref().map_or(0, Vec::len);
+        let next = match key {
+            "up" => at.checked_sub(1).unwrap_or(last),
+            "down" => (at + 1) % (last + 1),
+            "home" => 0,
+            "end" => last,
+            "enter" | "space" if at == last => {
+                self.act(Action::MoreProtons, window, cx);
+                return true;
+            }
+            "enter" | "space" => {
+                self.act(Action::PickProton(at), window, cx);
+                return true;
+            }
+            _ => return false,
+        };
+        self.menu = Some(next);
+        self.menu_scroll.scroll_to_item(next);
+        cx.notify();
+        true
+    }
+
+    // What the buttons do.
+
+    pub fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        match action {
+            Action::Play => self.play(false, cx),
+            Action::PlayWithFallback => self.play(true, cx),
+            Action::Cancel => self.cancel(cx),
+            Action::ToggleRemember => {
+                self.remember = !self.remember;
+                self.flip("remember");
+            }
+            Action::ShowPassword => self.password.update(cx, |field, cx| {
+                field.set_shown(!field.shown(), cx);
+            }),
+            Action::SwitchAccount => {
+                self.switching = true;
+                self.notice = None;
+                self.focus_first(window, cx);
+            }
+            Action::TypePassword => {
+                if let Some(id) = self.settings.account.clone() {
+                    self.id.update(cx, |field, cx| field.set_text(id, cx));
+                }
+                self.password.update(cx, |field, cx| field.set_text("", cx));
+                self.switching = true;
+                self.notice = None;
+                self.focus_first(window, cx);
+            }
+            Action::KnownAccount => {
+                self.switching = false;
+                self.notice = None;
+                self.focus_first(window, cx);
+            }
+            Action::OpenSettings => {
+                self.page = Page::Settings;
+                self.settings_notice = None;
+                self.scroll.set_offset(gpui::Point::default());
+                self.look_again(false, cx);
+                self.focus_first(window, cx);
+            }
+            Action::CloseSettings => {
+                self.page = Page::Login;
+                self.menu = None;
+                self.focus_first(window, cx);
+            }
+            Action::OpenMenu => {
+                let protons = self.protons.as_deref().unwrap_or_default();
+                let at = self
+                    .proton()
+                    .and_then(|chosen| protons.iter().position(|p| p == chosen));
+                self.menu = Some(at.unwrap_or(protons.len()));
+                self.menu_scroll.scroll_to_item(at.unwrap_or(0));
+                self.look_again(false, cx);
+                let menu = self.handle("menu", cx);
+                window.focus(&menu, cx);
+            }
+            Action::CloseMenu => self.close_menu(window, cx),
+            Action::PickProton(index) => {
+                self.close_menu(window, cx);
+                let chosen = self.protons.as_ref().and_then(|all| all.get(index));
+                if let Some(dir) = chosen.map(|p| p.dir.clone()) {
+                    self.change(cx, |settings| settings.proton = Some(dir));
+                }
+            }
+            Action::MoreProtons => {
+                if self.menu.is_some() {
+                    self.close_menu(window, cx);
+                }
+                self.open(PROTON_PLUS, cx);
+            }
+            Action::ToggleFallback => {
+                if let Some(work) = &mut self.work {
+                    work.fallback = false;
+                }
+                self.flip("fallback");
+                self.change(cx, |settings| {
+                    settings.use_fallback = !settings.use_fallback;
+                });
+            }
+            Action::ToggleOverlay => {
+                self.flip("overlay");
+                self.change(cx, |settings| settings.overlay = !settings.overlay);
+            }
+            Action::ToggleSteam => {
+                let steam = !self.steam();
+                self.flip("steam");
+                self.change(cx, |settings| settings.steam = Some(steam));
+            }
+            Action::ToggleStill => {
+                self.flip("still");
+                self.change(cx, |settings| settings.still_art = !settings.still_art);
+                self.load_art(cx);
+            }
+            Action::PickArt(art) => {
+                if self.settings.art != art {
+                    self.change(cx, |settings| settings.art = art);
+                    self.load_art(cx);
+                }
+            }
+            Action::ChooseFolder => self.choose_folder(cx),
+            Action::CheckRenderer => self.look_at_renderer(true, cx),
+            Action::SaveAgain => self.save(cx),
+            Action::OpenLog => self.open_log(cx),
+            Action::Help => self.open(HELP, cx),
+            Action::MogStation => self.open(MOG_STATION, cx),
+            Action::Lodestone => self.open(LODESTONE, cx),
+            Action::StartSteam => self.open("steam://open/main", cx),
+            Action::Minimize => window.minimize_window(),
+            Action::Close => {
+                if self.may_close(cx) {
+                    window.remove_window();
+                }
+            }
+        }
+    }
+
+    fn flip(&mut self, id: &'static str) {
+        self.flipped = (id, self.flipped.1 + 1);
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let pick = self.handle("pick", cx);
+        window.focus(&pick, cx);
+    }
+
+    fn open(&self, address: &str, cx: &mut Context<Self>) {
+        if !self.demo {
+            cx.open_url(address);
+        }
+    }
+
+    /// Shows a notice where the player is looking.
+    fn tell(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Login => self.notice = Some(notice),
+            Page::Settings => {
+                self.settings_notice = Some(notice);
+                self.scroll.set_offset(gpui::Point::default());
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_log(&mut self, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let found = aside(|| Some(session::log_file()).filter(|log| log.is_file())).await;
+            let _ = this.update(cx, |this, cx| match found {
+                Ok(Some(log)) => cx.open_with_system(&log),
+                _ => this.tell(
+                    Notice::new(
+                        "There is no log yet",
+                        "It is written when you log in and play.",
+                    ),
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    // Settings.
+
+    fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Settings)) {
+        edit(&mut self.settings);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// One save at a time, and another one if something changed meanwhile.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.saving || self.demo {
+            return;
+        }
+        self.saving = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(now) = this.read_with(cx, |this, _| this.settings.clone()) else {
+                    return;
+                };
+                let saved = now.clone();
+                let result = aside(move || settings::save(&saved)).await.flatten();
+                let done = this.update(cx, |this, cx| {
+                    if this.settings != now {
+                        return false;
+                    }
+                    this.saving = false;
+                    this.save_error = result.err().map(|error| reason(&error));
+                    cx.notify();
+                    true
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let chosen = match chosen.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                Ok(Ok(_)) => return,
+                Ok(Err(_)) | Err(_) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.tell(
+                            Notice::new(
+                                "The folder window didn’t open",
+                                "Your desktop needs a file chooser portal, such as \
+                                 xdg-desktop-portal-kde or -gtk.",
+                            ),
+                            cx,
+                        );
+                    });
+                    return;
+                }
+            };
+            let dir = aside(move || game_folder(&chosen)).await;
+            let _ = this.update(cx, |this, cx| {
+                let Ok(Some(dir)) = dir else {
+                    this.tell(words::not_a_game(), cx);
+                    return;
+                };
+                this.notice = None;
+                this.settings_notice = None;
+                this.renderer = None;
+                this.change(cx, |settings| settings.game_dir = Some(dir));
+                this.look_again(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    // What is on this computer.
+
+    /// `renderer`: also look at the renderer's files, which can take a second.
+    fn look_again(&mut self, renderer: bool, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        let settings = self.settings.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = aside(move || look(&settings)).await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let moved = this.game_dir != found.game_dir;
+                this.defaults = found.defaults;
+                this.game_dir = found.game_dir;
+                this.protons = Some(found.protons);
+                this.mangohud = found.mangohud;
+                this.game = if found.is_game {
+                    Game::Found
+                } else {
+                    Game::Missing
+                };
+                if let Some(at) = this.menu {
+                    let last = this.protons.as_ref().map_or(0, Vec::len);
+                    this.menu = Some(at.min(last));
+                }
+                if this.settings.account.is_none()
+                    && this.id.read(cx).text().is_empty()
+                    && let Some(account) = this.defaults.account.clone()
+                {
+                    this.id.update(cx, |field, cx| field.set_text(account, cx));
+                    if this.page == Page::Login && this.work.is_none() {
+                        this.focus_later(cx);
+                    }
+                }
+                if this.game == Game::Found && (renderer || moved || this.renderer.is_none()) {
+                    this.look_at_renderer(false, cx);
+                    this.look_at_login(cx);
+                } else if this.login_closed {
+                    // It may be open again.
+                    this.look_at_login(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `asked`: the player wants to know whether something changed.
+    fn look_at_renderer(&mut self, asked: bool, cx: &mut Context<Self>) {
+        let Some(game_dir) = self.game_dir.clone().filter(|_| !self.demo) else {
+            return;
+        };
+        let renderer_dir = self.settings.renderer_dir.clone();
+        if asked {
+            self.renderer_looking = true;
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let dir = game_dir.clone();
+            let state = aside(move || renderer::state(renderer_dir.as_deref(), &dir)).await;
+            let _ = this.update(cx, |this, cx| {
+                if asked {
+                    this.renderer_looking = false;
+                    cx.notify();
+                }
+                if this.game_dir.as_ref() == Some(&game_dir) {
+                    // Without an answer DXVK draws the game, which always works.
+                    this.renderer = Some(state.unwrap_or(renderer::State::Missing));
+                    this.renderer_checked = asked;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether Square Enix lets anybody log in. No answer is no news.
+    fn look_at_login(&mut self, cx: &mut Context<Self>) {
+        let Some(game_dir) = self.game_dir.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(session)) = aside(move || Session::status(&game_dir)).await else {
+                return;
+            };
+            while let Ok(event) = session.events.recv().await {
+                if let Event::Status { login_open, .. } = event {
+                    let _ = this.update(cx, |this, cx| {
+                        this.login_closed = login_open == Some(false);
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    // Playing.
+
+    /// `fallback`: DXVK draws the game this once.
+    fn play(&mut self, fallback: bool, cx: &mut Context<Self>) {
+        if self.work.is_some() || self.demo {
+            return;
+        }
+        let known = self.known().map(str::to_owned);
+        if known.is_none() {
+            let missing = [
+                (&self.id, "Enter your Square Enix ID"),
+                (&self.password, "Enter your password"),
+            ]
+            .map(|(field, problem)| {
+                let empty = field.read(cx).text().trim().is_empty();
+                field.update(cx, |field, cx| {
+                    field.set_problem(empty.then_some(problem), cx);
+                });
+                empty
+            });
+            if missing.contains(&true) {
+                self.page = Page::Login;
+                self.focus_later(cx);
+                cx.notify();
+                return;
+            }
+        }
+        // Their notices are on the page already.
+        let (Some(game_dir), Game::Found) = (self.game_dir.clone(), self.game) else {
+            self.notice = None;
+            return;
+        };
+        let Some(Proton { dir, name, .. }) = self.proton().cloned() else {
+            self.notice = None;
+            return;
+        };
+        let play = session::Play {
+            game_dir,
+            id: known
+                .clone()
+                .unwrap_or_else(|| self.id.read(cx).text().trim().to_owned()),
+            password: Secret(match known {
+                Some(_) => String::new(),
+                None => self.password.read(cx).text().to_owned(),
+            }),
+            otp: Secret(self.otp.read(cx).text().to_owned()),
+            steam: self.steam(),
+            proton: dir,
+            overlay: self.settings.overlay,
+        };
+        self.retype = false;
+        // It is valid once.
+        self.otp.update(cx, |field, cx| field.set_text("", cx));
+        self.password
+            .update(cx, |field, cx| field.set_shown(false, cx));
+        self.notice = None;
+        self.page = Page::Login;
+        self.work = Some(Work {
+            title: "Getting ready",
+            can_cancel: true,
+            fallback,
+            proton: name,
+            ..Work::default()
+        });
+        self.focus_later(cx);
+        // Nothing may stop this when the window closes, so it keeps the launcher alive.
+        let this = cx.entity();
+        self.playing = Some(cx.spawn(async move |_, cx| {
+            Self::run(this, play, known.is_some(), cx).await;
+        }));
+        cx.notify();
+    }
+
+    async fn run(
+        this: Entity<Self>,
+        mut play: session::Play,
+        known: bool,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        if known {
+            this.update(cx, |this, cx| {
+                this.set_work("Getting your password", "From your password wallet", cx);
+            });
+            let id = play.id.clone();
+            match aside(move || secrets::load(&id)).await.flatten() {
+                Ok(Some(password)) => play.password = password,
+                Ok(None) => {
+                    this.update(cx, |this, cx| {
+                        this.type_password(&play.id, words::password_missing(), cx);
+                    });
+                    return;
+                }
+                Err(error) => {
+                    eprintln!("{error:#}");
+                    // The account stays, so that the main button asks the wallet again.
+                    this.update(cx, |this, cx| this.stop(Some(words::wallet_locked()), cx));
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| this.set_work("Getting ready", "", cx));
+        }
+
+        let game_dir = play.game_dir.clone();
+        let (otp_given, steam) = (!play.otp.0.is_empty(), play.steam);
+        let (id, password) = (play.id.clone(), play.password.clone());
+        let started = aside(move || Session::play(&play)).await.flatten();
+        let events = match started {
+            Ok(session) => this.update(cx, |this, _| {
+                let events = session.events.clone();
+                this.session = Some(session);
+                events
+            }),
+            Err(error) => {
+                eprintln!("{error:#}");
+                let notice = Notice::new(
+                    "The login helper didn’t start",
+                    "The program ffxivk-session is missing or broken. Install the launcher again.",
+                );
+                this.update(cx, |this, cx| this.stop(Some(notice), cx));
+                return;
+            }
+        };
+
+        let mut credentials = Some((id, password));
+        let mut by_ffxivk = false;
+        while let Ok(event) = events.recv().await {
+            match event {
+                Event::Status { .. } => {}
+                Event::Step { step, can_cancel } => this.update(cx, |this, cx| {
+                    let (title, note) = words::step(step);
+                    this.set_work(title, note, cx);
+                    if let Some(work) = &mut this.work {
+                        work.can_cancel = can_cancel;
+                        work.patching =
+                            matches!(step, session::Step::PatchBoot | session::Step::PatchGame);
+                    }
+                }),
+                Event::Progress {
+                    done,
+                    total,
+                    speed,
+                    item,
+                    items,
+                } => this.update(cx, |this, cx| {
+                    if let Some(work) = &mut this.work {
+                        work.progress = Some(Progress {
+                            done,
+                            total,
+                            speed,
+                            item,
+                            items,
+                        });
+                        cx.notify();
+                    }
+                }),
+                Event::Ready => match Self::prepare(&this, game_dir.clone(), cx).await {
+                    Ok(ffxivk) => by_ffxivk = ffxivk,
+                    Err(error) => {
+                        let notice = Notice::new(
+                            "The game folder couldn’t be changed",
+                            format!("ffxivk’s files go beside the game. {}", reason(&error)),
+                        );
+                        // This also stops the helper.
+                        this.update(cx, |this, cx| this.stop(Some(notice), cx));
+                        return;
+                    }
+                },
+                Event::Started => {
+                    if let Some((id, password)) = credentials.take() {
+                        Self::started(&this, id, password, known, cx).await;
+                    }
+                }
+                Event::Exited { code, seconds } => {
+                    this.update(cx, |this, cx| {
+                        this.ended(code, seconds, by_ffxivk, cx);
+                    });
+                    return;
+                }
+                Event::Error { code, message } => {
+                    eprintln!("The login helper stopped: {message}");
+                    this.update(cx, |this, cx| {
+                        if this.running {
+                            // The game goes on, but nobody can tell anymore when it ends.
+                            cx.quit();
+                            return;
+                        }
+                        let notice = words::error(code, otp_given, steam, by_ffxivk);
+                        this.retype = code == session::ErrorCode::WrongCredentials;
+                        match (notice, credentials.take()) {
+                            // The saved password is wrong, so it has to be typed.
+                            (Some(notice), Some((id, _)))
+                                if known && code == session::ErrorCode::WrongCredentials =>
+                            {
+                                this.type_password(&id, notice, cx);
+                            }
+                            (notice, _) => this.stop(notice, cx),
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The game is up to date and about to start: puts the renderer's files in place, which can have
+    /// to be other ones than before the update. Returns whether ffxivk draws the game.
+    async fn prepare(
+        this: &Entity<Self>,
+        game_dir: PathBuf,
+        cx: &mut gpui::AsyncApp,
+    ) -> Result<bool> {
+        let (renderer_dir, fallback) = this.update(cx, |this, cx| {
+            this.set_work("Starting the game", "", cx);
+            (this.settings.renderer_dir.clone(), this.fallback())
+        });
+        let (state, prepared) = aside(move || {
+            let state = renderer::state(renderer_dir.as_deref(), &game_dir);
+            let fallback = fallback || !matches!(state, renderer::State::Ready { .. });
+            renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback).map(|p| (state, p))
+        })
+        .await
+        .flatten()?;
+        // Another program can have put its file there meanwhile.
+        let state = match prepared.foreign {
+            true => renderer::State::Foreign,
+            false => state,
+        };
+        let by_ffxivk = matches!(state, renderer::State::Ready { .. }) && !fallback;
+        this.update(cx, |this, _| {
+            this.renderer = Some(state);
+            if let Some(session) = &this.session {
+                session.start_game(&prepared.environment);
+            }
+        });
+        Ok(by_ffxivk)
+    }
+
+    /// The login worked and the game runs. Saves what was asked for, then closes the window.
+    async fn started(
+        this: &Entity<Self>,
+        id: String,
+        password: Secret,
+        known: bool,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        let (remember, remembered) = this.update(cx, |this, cx| {
+            this.running = true;
+            this.set_work("Starting the game", "", cx);
+            if let Some(work) = &mut this.work {
+                work.can_cancel = false;
+            }
+            // Until then, a second try can still use what was typed.
+            this.forgetting = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(TOO_SHORT + 5))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.running {
+                        this.password.update(cx, |field, cx| field.set_text("", cx));
+                    }
+                });
+            }));
+            (this.remember, this.settings.account.clone())
+        });
+        let same = remembered
+            .as_deref()
+            .is_some_and(|old| secrets::same(old, &id));
+        let mut problem = None;
+        // Without "Remember me", what was typed stays, and so does another account that is remembered.
+        if !known && (remember || same) {
+            let mut settings = this.read_with(cx, |this, _| this.settings.clone());
+            settings.account = remember.then(|| id.clone());
+            let saving = settings.clone();
+            let result = aside(move || {
+                if remember {
+                    secrets::store(&id, &password)?;
+                } else {
+                    secrets::forget(&id)?;
+                }
+                let saved = settings::save(&saving);
+                // Only one account is remembered, so nothing would ever use or remove the old password.
+                let forgotten = match remembered {
+                    Some(old) if !same && saved.is_ok() => secrets::forget(&old),
+                    _ => Ok(()),
+                };
+                Ok((saved, forgotten))
+            })
+            .await;
+            problem = match result.flatten() {
+                Ok((saved, forgotten)) => {
+                    this.update(cx, |this, cx| {
+                        this.settings.account = settings.account;
+                        this.switching = false;
+                        this.password.update(cx, |field, cx| field.set_text("", cx));
+                    });
+                    match (saved, forgotten) {
+                        (Err(error), _) => Some(Notice::new(
+                            "Your settings couldn’t be saved",
+                            reason(&error),
+                        )),
+                        (_, Err(_)) => Some(Notice::new(
+                            "The other account’s password is still saved",
+                            "It couldn’t be removed from your password wallet.",
+                        )),
+                        _ => None,
+                    }
+                }
+                Err(_) if remember => Some(Notice::new(
+                    "Your password wasn’t saved",
+                    "Your password wallet didn’t open. You can play, but next time you need to \
+                     type it again.",
+                )),
+                Err(_) => Some(Notice::new(
+                    "Your password is still saved",
+                    "Your password wallet didn’t open, so it couldn’t be removed.",
+                )),
+            };
+        }
+        this.update(cx, |this, cx| {
+            if problem.is_some() {
+                if let Some(work) = &mut this.work {
+                    work.title = "The game is running";
+                    work.notice = problem;
+                }
+                cx.notify();
+            } else {
+                this.hide(cx);
+            }
+        });
+    }
+
+    fn set_work(&mut self, title: &'static str, note: &'static str, cx: &mut Context<Self>) {
+        if let Some(work) = &mut self.work {
+            work.title = title;
+            work.note = note;
+            work.progress = None;
+            work.patching = false;
+            work.refused = false;
+        }
+        cx.notify();
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        let Some(work) = self.work.as_mut().filter(|work| work.can_cancel) else {
+            return;
+        };
+        if let Some(session) = &self.session {
+            work.cancelling = true;
+            session.cancel();
+        } else {
+            // Nothing has been sent yet.
+            self.playing = None;
+            self.stop(None, cx);
+        }
+        cx.notify();
+    }
+
+    /// Back to the form.
+    fn stop(&mut self, notice: Option<Notice>, cx: &mut Context<Self>) {
+        self.work = None;
+        self.session = None;
+        self.running = false;
+        self.notice = notice;
+        self.page = Page::Login;
+        self.focus_later(cx);
+        cx.notify();
+    }
+
+    /// Back to the sign-in form, because the saved password cannot be used.
+    fn type_password(&mut self, id: &str, notice: Notice, cx: &mut Context<Self>) {
+        self.switching = true;
+        self.id
+            .update(cx, |field, cx| field.set_text(id.to_owned(), cx));
+        self.password.update(cx, |field, cx| field.set_text("", cx));
+        self.stop(Some(notice), cx);
+    }
+
+    fn ended(&mut self, code: i32, seconds: u64, by_ffxivk: bool, cx: &mut Context<Self>) {
+        if code == 0 && seconds >= TOO_SHORT {
+            cx.quit();
+            return;
+        }
+        self.reopen(cx);
+        self.stop(Some(words::ended(code, seconds, by_ffxivk)), cx);
+        // The game may have been updated.
+        self.look_again(true, cx);
+    }
+
+    // The window.
+
+    /// Closes the window and leaves the program waiting for the game.
+    fn hide(&mut self, cx: &mut Context<Self>) {
+        self.stop_art(cx);
+        if let Some(window) = self.window.take() {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        self.running = false;
+        if self.window.is_none() {
+            let this = cx.entity();
+            cx.defer(move |cx| open_window(&this, cx));
+        }
+    }
+
+    /// Whether the window can close now. Says so in the window if not.
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.running {
+            self.stop_art(cx);
+            self.window = None;
+            return true;
+        }
+        if let Some(work) = &mut self.work {
+            // The helper would finish the patch by itself, but nobody would see when it is done.
+            // At the other steps it stops safely, or the game goes on without the launcher.
+            if work.patching && !work.can_cancel {
+                work.refused = true;
+                self.page = Page::Login;
+                cx.notify();
+                return false;
+            }
+            // Dropping it tells the helper.
+            self.session = None;
+        }
+        true
+    }
+
+    fn activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            // A build may have been installed, a folder repaired, a setting changed.
+            if self.work.is_none() {
+                self.look_again(false, cx);
+            }
+            self.look_at_motion(cx);
+        } else {
+            // Whoever has the keyboard now is told when the key is released.
+            self.enter_down = false;
+        }
+        self.play_art(window, cx);
+        cx.notify();
+    }
+
+    // The background.
+
+    fn look_at_motion(&mut self, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let reduced = cx.background_executor().spawn(motion::reduced()).await;
+            let _ = this.update(cx, |this, cx| {
+                if cx.reduce_motion() != reduced {
+                    cx.set_reduce_motion(reduced);
+                    this.load_art(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn stop_art(&mut self, cx: &mut Context<Self>) {
+        self.background.stop.store(true, Ordering::Relaxed);
+        self.background.playing = None;
+        self.background.video = None;
+        self.background.note = None;
+        if let Some(old) = self.background.frame.take() {
+            cx.drop_image(old, None);
+        }
+    }
+
+    /// The logo and the still pictures, which are not part of the program.
+    fn load_pictures(&mut self, cx: &mut Context<Self>) {
+        self.background.pictures = art::Pictures::cached();
+        if self.background.pictures.complete() || self.background.fetching {
+            return;
+        }
+        self.background.fetching = true;
+        cx.spawn(async move |this, cx| {
+            let _ = aside(art::fetch_pictures).await;
+            let _ = this.update(cx, |this, cx| {
+                let background = &mut this.background;
+                background.fetching = false;
+                background.pictures = art::Pictures::cached();
+                if !background.pictures.complete() && background.note.is_none() {
+                    background.note = Some("The pictures couldn’t be downloaded");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_art(&mut self, cx: &mut Context<Self>) {
+        if self.demo {
+            return;
+        }
+        self.stop_art(cx);
+        self.load_pictures(cx);
+        cx.notify();
+        if self.settings.still_art {
+            return;
+        }
+        if cx.reduce_motion() {
+            self.background.note = Some("Your desktop asks for less motion, so it stands still");
+            return;
+        }
+        let art = self.settings.art;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.background.stop = stop.clone();
+        cx.spawn(async move |this, cx| {
+            let looked = aside(move || (art::can_play(), art::cached(art))).await;
+            let (can_play, mut video) = looked.unwrap_or_default();
+            if can_play && video.is_none() && !stop.load(Ordering::Relaxed) {
+                let _ = this.update(cx, |this, cx| {
+                    if !stop.load(Ordering::Relaxed) {
+                        this.background.note = Some("Downloading the animation…");
+                        cx.notify();
+                    }
+                });
+                let stopped = stop.clone();
+                let fetched =
+                    aside(move || art::fetch(art, &|| stopped.load(Ordering::Relaxed))).await;
+                video = fetched.flatten().ok();
+            }
+            if can_play && video.is_some() {
+                // Without it, the still picture is shown until the video plays.
+                let _ = aside(move || art::save_first(art)).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                // Another one may have been chosen meanwhile.
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                this.background.note = match (can_play, &video) {
+                    (false, _) => Some("The animation needs ffmpeg to play"),
+                    (true, None) => Some("The animation couldn’t be downloaded"),
+                    (true, Some(_)) => None,
+                };
+                this.background.video = video.filter(|_| can_play);
+                this.background.pictures = art::Pictures::cached();
+                cx.notify();
+                if let Some(window) = this.window {
+                    let this = cx.entity();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| {
+                            this.update(cx, |this, cx| this.play_art(window, cx));
+                        });
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Plays while the window is in use. Otherwise the last picture stays and nothing is decoded.
+    fn play_art(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() || !window.is_visible() {
+            self.background.playing = None;
+            return;
+        }
+        let Some(video) = self.background.video.clone() else {
+            return;
+        };
+        if self.background.playing.is_some() {
+            return;
+        }
+        // One picture waits at most. Dropping the task ends the decoder.
+        let (tx, rx) = async_channel::bounded(1);
+        let decoder = aside(move || art::play(&video, &tx));
+        self.background.playing = Some(cx.spawn(async move |this, cx| {
+            while let Ok(frame) = rx.recv().await {
+                let shown = this.update(cx, |this, cx| {
+                    if let Some(old) = this.background.frame.replace(frame) {
+                        cx.drop_image(old, None);
+                    }
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+            if decoder.await.flatten().is_err() {
+                let _ = this.update(cx, |this, cx| {
+                    this.stop_art(cx);
+                    this.background.note = Some("The animation can’t be played");
+                    cx.notify();
+                });
+            }
+        }));
+    }
+}
+
+/// Why something could not be written, for a notice.
+fn reason(error: &anyhow::Error) -> String {
+    use std::io::ErrorKind;
+    let kind = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    match kind {
+        Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => "The disk is full.".into(),
+        Some(ErrorKind::PermissionDenied) => "The launcher may not write there.".into(),
+        Some(ErrorKind::ReadOnlyFilesystem) => "The disk is read-only.".into(),
+        _ => {
+            let text = error.to_string();
+            let text = text.trim_end_matches('.');
+            format!("{text}.")
+        }
+    }
+}
+
+pub fn start(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", TabNext, None),
+        KeyBinding::new("shift-tab", TabPrevious, None),
+        KeyBinding::new("escape", Escape, None),
+    ]);
+    crate::text_input::bind_keys(cx);
+    if let Err(error) = cx.text_system().add_fonts(ui::fonts()) {
+        eprintln!("The launcher's font cannot be used: {error:#}");
+    }
+    let launcher = cx.new(Launcher::new);
+    let this = launcher.clone();
+    // The program ends with its window, unless it waits for the game.
+    cx.on_window_closed(move |cx, _| {
+        if cx.windows().is_empty() && !this.read(cx).running {
+            cx.quit();
+        }
+    })
+    .detach();
+    #[cfg(debug_assertions)]
+    if let Some(states) = crate::demo::asked() {
+        launcher.update(cx, |this, cx| {
+            this.demo = true;
+            crate::demo::show(this, &states, cx);
+        });
+        open_window(&launcher, cx);
+        return;
+    }
+    let this = launcher.clone();
+    cx.spawn(async move |cx| {
+        // The first picture needs the settings: which artwork, and whether an account is known.
+        let settings = aside(settings::load).await.unwrap_or_default();
+        this.update(cx, |this, cx| {
+            this.settings = settings;
+            this.look_again(true, cx);
+            this.look_at_motion(cx);
+        });
+        cx.update(|cx| open_window(&this, cx));
+    })
+    .detach();
+}
+
+fn open_window(launcher: &Entity<Launcher>, cx: &mut App) {
+    // 1280×720, or less on a small screen.
+    let width = cx.primary_display().map_or(1280., |screen| {
+        let size = screen.bounds().size;
+        (0.94 * f32::from(size.width).min(f32::from(size.height) * 16. / 9.)).min(1280.)
+    });
+    let margin = ui::MARGIN * 2.;
+    let bounds = Bounds::centered(
+        None,
+        size(px(width) + margin, px(width * 9. / 16.) + margin),
+        cx,
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(800.), px(450.))),
+        window_background: WindowBackgroundAppearance::Transparent,
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        app_id: Some("ffxivk-launcher".into()),
+        titlebar: Some(TitlebarOptions {
+            appears_transparent: true,
+            title: Some("Final Fantasy XIV".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let view = launcher.clone();
+    let opened = cx.open_window(options, move |window, cx| {
+        view.update(cx, |this, cx| {
+            cx.observe_window_activation(window, Launcher::activation)
+                .detach();
+            cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.play_art(window, cx);
+            })
+            .detach();
+            this.window = Some(window.window_handle());
+            this.focus_first(window, cx);
+            this.load_art(cx);
+        });
+        let weak = view.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| this.may_close(cx))
+                .unwrap_or(true)
+        });
+        view
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = opened.await {
+            eprintln!("The window cannot be opened: {error:#}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+    cx.activate(true);
+}
