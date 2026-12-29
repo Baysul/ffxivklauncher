@@ -58,6 +58,7 @@ pub enum Action {
     MoreProtons,
     ToggleFallback,
     ToggleOverlay,
+    ToggleFsr,
     ToggleSteam,
     ToggleStill,
     PickArt(Art),
@@ -607,6 +608,10 @@ impl Launcher {
                 self.flip("overlay");
                 self.change(cx, |settings| settings.overlay = !settings.overlay);
             }
+            Action::ToggleFsr => {
+                self.flip("fsr");
+                self.change(cx, |settings| settings.fsr = !settings.fsr);
+            }
             Action::ToggleSteam => {
                 let steam = !self.steam();
                 self.flip("steam");
@@ -1081,14 +1086,16 @@ impl Launcher {
         game_dir: PathBuf,
         cx: &mut gpui::AsyncApp,
     ) -> Result<bool> {
-        let (renderer_dir, fallback) = this.update(cx, |this, cx| {
+        let (renderer_dir, fallback, fsr) = this.update(cx, |this, cx| {
             this.set_work("Starting the game", "", cx);
-            (this.settings.renderer_dir.clone(), this.fallback())
+            let settings = &this.settings;
+            (settings.renderer_dir.clone(), this.fallback(), settings.fsr)
         });
         let (state, prepared) = aside(move || {
             let state = renderer::state(renderer_dir.as_deref(), &game_dir);
             let fallback = fallback || !matches!(state, renderer::State::Ready { .. });
-            renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback).map(|p| (state, p))
+            renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback, fsr)
+                .map(|prepared| (state, prepared))
         })
         .await
         .flatten()?;

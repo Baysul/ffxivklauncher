@@ -3,7 +3,7 @@
 use crate::{
     app::{Game, Launcher, Page, Progress, Work},
     proton::Proton,
-    renderer::State,
+    renderer::{Fsr, State},
     session::{ErrorCode, Step},
     settings::Art,
     words::{self, Notice},
@@ -40,6 +40,8 @@ pub fn show(this: &mut Launcher, states: &[String], cx: &mut Context<Launcher>) 
     );
     this.renderer = Some(State::Ready {
         game_version: "2026.11.25".into(),
+        build: Some("live6".into()),
+        fsr: Fsr::Ready,
     });
     for state in states {
         apply(this, state, cx);
@@ -83,6 +85,15 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         }
         "checked" => this.renderer_checked = true,
         "nomangohud" => this.mangohud = false,
+        "fsr" => this.settings.fsr = true,
+        "nofsr" | "nolibrary" => {
+            if let Some(State::Ready { fsr, .. }) = &mut this.renderer {
+                *fsr = match state {
+                    "nofsr" => Fsr::Untested,
+                    _ => Fsr::NoLibrary,
+                };
+            }
+        }
         "missing" => this.renderer = Some(State::Missing),
         "foreign" => this.renderer = Some(State::Foreign),
         "chosen" => this.settings.use_fallback = true,

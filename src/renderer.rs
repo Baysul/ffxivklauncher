@@ -19,6 +19,8 @@ use tempfile::{Builder, NamedTempFile, TempPath};
 
 const D3D11: &str = "d3d11.dll";
 const COMPILER: &str = "ffxivk_dxbc.dll";
+/// AMD's library for FSR. We never put it there: it may not be passed on.
+pub const UPSCALER: &str = "amd_fidelityfx_upscaler_vk.dll";
 /// The start of the names of our unfinished files in the game folder.
 const UNFINISHED: &str = ".ffxivk-launcher-";
 /// The end of the name of a file that is looked at once more before it is deleted.
@@ -29,6 +31,9 @@ pub enum State {
     /// ffxivk can draw the installed game. The version is shown as 2026.11.25.
     Ready {
         game_version: String,
+        /// The name of the build, if it has one.
+        build: Option<String>,
+        fsr: Fsr,
     },
     /// ffxivk does not recognize this game version.
     Unsupported {
@@ -37,6 +42,53 @@ pub enum State {
     Missing,
     /// The game folder has a `d3d11.dll` that is not ours.
     Foreign,
+}
+
+/// Whether the game can have FSR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fsr {
+    Ready,
+    /// Nobody has tested it with this build.
+    Untested,
+    /// AMD's library is not beside the game's program.
+    NoLibrary,
+}
+
+impl Fsr {
+    fn look(version: Option<&Version>, game: &Path) -> Self {
+        let has_library = || {
+            let entries = fs::read_dir(game).into_iter().flatten().flatten();
+            entries
+                .into_iter()
+                .any(|entry| entry.file_name().eq_ignore_ascii_case(UPSCALER))
+        };
+        if !version.is_some_and(|version| version.fsr) {
+            Self::Untested
+        } else if has_library() {
+            Self::Ready
+        } else {
+            Self::NoLibrary
+        }
+    }
+}
+
+/// `version.json` beside the renderer, from `scripts/stage-renderer.sh`.
+#[derive(Deserialize)]
+struct Version {
+    name: String,
+    /// The tests with FSR passed.
+    fsr: bool,
+    /// The SHA-256 of the `d3d11.dll` that this is about.
+    d3d11: String,
+}
+
+impl Version {
+    /// None if there is none, or if it is about another file.
+    fn read(dir: &Path, pair: &Pair) -> Option<Self> {
+        let data = fs::read(dir.join("version.json")).ok()?;
+        let version: Self = serde_json::from_slice(&data).ok()?;
+        (version.d3d11 == sha256(&pair.d3d11)).then_some(version)
+    }
 }
 
 /// Can take a second: run it in the background. The folder has to be a game folder.
@@ -50,9 +102,9 @@ pub fn state(renderer_dir: Option<&Path>, game_dir: &Path) -> State {
     {
         return State::Foreign;
     }
-    if source.is_err() {
+    let Ok(source) = source else {
         return State::Missing;
-    }
+    };
     // "2026.11.25.0000.0000"
     let version = fs::read_to_string(game.join("ffxivgame.ver")).unwrap_or_default();
     let game_version = version
@@ -62,7 +114,12 @@ pub fn state(renderer_dir: Option<&Path>, game_dir: &Path) -> State {
         .collect::<Vec<_>>()
         .join(".");
     if recognizes(&renderer_dir, &game.join("ffxiv_dx11.exe")) {
-        State::Ready { game_version }
+        let version = Version::read(&renderer_dir, &source);
+        State::Ready {
+            game_version,
+            fsr: Fsr::look(version.as_ref(), &game),
+            build: version.map(|version| version.name),
+        }
     } else {
         State::Unsupported { game_version }
     }
@@ -79,7 +136,14 @@ pub struct Prepared {
 ///
 /// If the game folder has a `d3d11.dll` that is not ours, or ffxivk is not installed, this is no error:
 /// the game starts without ffxivk.
-pub fn prepare(renderer_dir: Option<&Path>, game_dir: &Path, fallback: bool) -> Result<Prepared> {
+///
+/// `fsr`: the player wants it. It is only turned on if it is ready.
+pub fn prepare(
+    renderer_dir: Option<&Path>,
+    game_dir: &Path,
+    fallback: bool,
+    fsr: bool,
+) -> Result<Prepared> {
     ensure!(
         xivlauncher::is_game_dir(game_dir),
         "{} is not a game folder",
@@ -91,9 +155,10 @@ pub fn prepare(renderer_dir: Option<&Path>, game_dir: &Path, fallback: bool) -> 
     let lock = fs::File::create(settings::data_dir().join("renderer.lock"))?;
     lock.lock()?;
 
+    let renderer_dir = folder(renderer_dir);
     let source = match fallback {
         true => None,
-        false => Pair::read(&folder(renderer_dir)).ok(),
+        false => Pair::read(&renderer_dir).ok(),
     };
     let mut record = Record::load();
     clean_up(&game, &record)?;
@@ -120,6 +185,10 @@ pub fn prepare(renderer_dir: Option<&Path>, game_dir: &Path, fallback: bool) -> 
             }
             if !foreign {
                 environment.insert("FFXIVK_LOG".into(), log());
+                let version = Version::read(&renderer_dir, &source);
+                let fsr = fsr && Fsr::look(version.as_ref(), &game) == Fsr::Ready;
+                let fsr = if fsr { "on" } else { "off" };
+                environment.insert("FFXIVK_FSR".into(), fsr.into());
             }
         }
         None => {

@@ -38,6 +38,8 @@ Without it, the launcher works too, and DXVK draws the game.
 
 Do the same for an update: the launcher uses it from the next start of the game. If the folder is one of ffxivk's test packages, it is only accepted if all its tests passed. `scripts/stage-renderer.sh --back` returns to the renderer before it.
 
+For AMD FSR 4, turn it on in the launcher's settings, then choose NVIDIA DLSS in the game's graphics settings: the game takes one for the other. It needs a build that was tested with FSR, and AMD's `amd_fidelityfx_upscaler_vk.dll` beside `ffxiv_dx11.exe`, which is not included.
+
 ## Your password
 
 - It is sent to Square Enix to log in, once for each time you press the button, and to nobody else.

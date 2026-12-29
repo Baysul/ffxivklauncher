@@ -1,7 +1,7 @@
 //! The layout. `r(16.)` is 16 px in a window of 1280×720, and everything grows with the window.
 use crate::{
     app::{Action, Escape, Game, Launcher, Page, Progress, TabNext, TabPrevious, Work},
-    renderer,
+    renderer::{self, Fsr},
     settings::Art,
     words::{self, Notice},
 };
@@ -1139,12 +1139,26 @@ impl Launcher {
         let dir = self.renderer_dir();
         let checked = self.renderer_checked;
         let (title, text, good) = match (&self.renderer, self.fallback()) {
-            (Some(renderer::State::Ready { game_version }), false) => (
+            (
+                Some(renderer::State::Ready {
+                    game_version,
+                    build,
+                    ..
+                }),
+                false,
+            ) => (
                 "ffxivk draws the game",
-                format!("Ready for game version {game_version}. If it can’t run, DXVK takes over."),
+                match build {
+                    Some(build) => format!(
+                        "Build {build}, for game version {game_version}. If it can’t run, DXVK takes over."
+                    ),
+                    None => format!(
+                        "Ready for game version {game_version}. If it can’t run, DXVK takes over."
+                    ),
+                },
                 true,
             ),
-            (Some(renderer::State::Ready { game_version }), true) => (
+            (Some(renderer::State::Ready { game_version, .. }), true) => (
                 "DXVK (fallback) draws the game",
                 format!("ffxivk is ready for game version {game_version}, but turned off."),
                 false,
@@ -1209,6 +1223,29 @@ impl Launcher {
                 w,
                 cx,
             ));
+        let fsr = match &self.renderer {
+            Some(renderer::State::Ready { fsr, .. }) if !self.fallback() => match fsr {
+                Fsr::Ready => "Also choose NVIDIA DLSS in the game’s graphics settings".into(),
+                Fsr::Untested => "Not tested with this build of ffxivk, so it stays off".into(),
+                Fsr::NoLibrary => {
+                    format!(
+                        "Needs AMD’s {} beside the game’s program",
+                        renderer::UPSCALER
+                    )
+                }
+            },
+            _ => "Only works while ffxivk draws the game".into(),
+        };
+        let fsr = setting_row(true)
+            .child(self.setting("AMD FSR 4", fsr))
+            .child(self.switch(
+                "fsr",
+                "AMD FSR 4",
+                self.settings.fsr,
+                Action::ToggleFsr,
+                w,
+                cx,
+            ));
         let overlay = if self.mangohud {
             self.or_later("Shows frame rate and temperatures with MangoHud")
         } else {
@@ -1224,7 +1261,11 @@ impl Launcher {
                 w,
                 cx,
             ));
-        column().child(state).child(fallback).child(overlay)
+        column()
+            .child(state)
+            .child(fallback)
+            .child(fsr)
+            .child(overlay)
     }
 
     fn game_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {

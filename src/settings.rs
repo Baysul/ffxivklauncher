@@ -25,6 +25,8 @@ pub struct Settings {
     pub proton: Option<PathBuf>,
     pub use_fallback: bool,
     pub overlay: bool,
+    /// AMD's upscaler in place of NVIDIA's, if the renderer has it.
+    pub fsr: bool,
     pub art: Art,
     pub still_art: bool,
     /// The last Square Enix ID, if "Remember me" was on. Its password is in the keyring.
