@@ -905,10 +905,12 @@ impl Launcher {
             .has_game_performance
             .then(|| self.performance_row(w, cx));
         let dalamud = self.dalamud_row(w, cx);
+        let names = self.dalamud().then(|| self.names_row(w, cx));
         let account = self.account_row(w, cx);
         let game = column()
             .child(game)
             .child(dalamud)
+            .children(names)
             .children(performance)
             .child(account);
         let panel = column()
@@ -1624,6 +1626,23 @@ impl Launcher {
                 "Dalamud",
                 self.dalamud(),
                 Action::ToggleDalamud,
+                w,
+                cx,
+            ))
+    }
+
+    fn names_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        setting_row(true, look)
+            .child(self.setting(
+                "Plugin names for profiling",
+                self.or_later("Lets a profiler show how much time each plugin takes"),
+            ))
+            .child(self.switch(
+                "names",
+                "Plugin names for profiling",
+                self.settings.plugin_names,
+                Action::TogglePluginNames,
                 w,
                 cx,
             ))

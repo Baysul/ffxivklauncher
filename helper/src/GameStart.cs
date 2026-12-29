@@ -68,7 +68,12 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         Output.Step("start", false);
 
         var before = GameFiles.Running(withLauncher: false);
+
+        // Other programs that start with the game can have .NET, too.
+        var forProfiler = environment.Where(variable => IsForProfiler(variable.Key)).ToList();
+        forProfiler.ForEach(variable => Environment.SetEnvironmentVariable(variable.Key, variable.Value));
         using var process = Launch(new UnixGameRunner(tools, dalamudLauncher, dalamudReady), gameArguments);
+        forProfiler.ForEach(variable => Environment.SetEnvironmentVariable(variable.Key, null));
         var (pid, clock) = await FindGame(process, before, dalamudReady);
 
         Output.Started(pid);
@@ -267,8 +272,14 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         }
 
         foreach (var (name, value) in environment)
-            Environment.SetEnvironmentVariable(name, value);
+        {
+            if (!IsForProfiler(name))
+                Environment.SetEnvironmentVariable(name, value);
+        }
     }
+
+    /// <summary>Has .NET write down what it compiles.</summary>
+    private static bool IsForProfiler(string name) => name == "DOTNET_EnableEventPipe" || name.StartsWith("DOTNET_EventPipe", StringComparison.Ordinal);
 
     private static void ClearEnvironment(CompatibilityTools tools)
     {

@@ -58,7 +58,7 @@ The login itself is done by [XIVLauncher](https://github.com/goatcorp/FFXIVQuick
 | The game folder | Updates, and in `game` the files `d3d11.dll` and `ffxivk_dxbc.dll`. A `d3d11.dll` from someone else is left alone. |
 | `~/.xlcore` or `~/.local/share/dev.goats.xivlauncher` | XIVLauncher's folder: the Proton prefix, Dalamud, and downloaded updates. It is created if you don't have it. `launcher.ini` and `accounts.json` are only read. |
 | `~/.config/ffxivk-launcher` | Your choices in the launcher |
-| `~/.local/share/ffxivk-launcher` | Logs, and a list of the files it put into the game folder |
+| `~/.local/share/ffxivk-launcher` | Logs, a list of the files it put into the game folder, and with "Plugin names for profiling" the names of the methods in your plugins |
 | `~/.local/share/ffxivk/renderer` | The renderer, if you gave it one, and the one before it |
 | `~/.cache/ffxivk-launcher` | Backgrounds and the logo |
 | Your password wallet | One entry for the remembered account, "Final Fantasy XIV password" |

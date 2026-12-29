@@ -3,7 +3,7 @@ use crate::{
     art::{self, Shown},
     backdrops::{BACKDROPS, COLUMNS},
     look::Look,
-    motion, notification,
+    motion, notification, profiling,
     proton::{self, Proton},
     renderer, secrets,
     session::{self, Event, Secret, Session},
@@ -73,6 +73,7 @@ pub enum Action {
     ToggleGamePerformance,
     ToggleFsr,
     ToggleDalamud,
+    TogglePluginNames,
     ToggleSteam,
     ToggleStill,
     PickArt(Art),
@@ -126,6 +127,8 @@ pub struct Work {
     pub fallback: bool,
     /// The name of the Proton build that this game gets. The settings can change meanwhile.
     pub proton: String,
+    /// .NET writes down which code belongs to which plugin.
+    pub plugin_names: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -747,6 +750,12 @@ impl Launcher {
                 self.flip("dalamud");
                 self.change(cx, |settings| settings.dalamud = Some(on));
             }
+            Action::TogglePluginNames => {
+                self.flip("names");
+                self.change(cx, |settings| {
+                    settings.plugin_names = !settings.plugin_names;
+                });
+            }
             Action::ToggleSteam => {
                 let steam = !self.steam();
                 self.flip("steam");
@@ -1093,6 +1102,7 @@ impl Launcher {
             can_cancel: true,
             fallback,
             proton: name,
+            plugin_names: self.settings.plugin_names && self.dalamud(),
             ..Work::default()
         });
         self.focus_later(cx);
@@ -1258,15 +1268,26 @@ impl Launcher {
         game_dir: PathBuf,
         cx: &mut gpui::AsyncApp,
     ) -> Result<Option<renderer::Prepared>> {
-        let (renderer_dir, fallback, fsr) = this.update(cx, |this, cx| {
+        let (renderer_dir, fallback, fsr, names) = this.update(cx, |this, cx| {
             this.set_work("Starting the game", "", cx);
             let settings = &this.settings;
-            (settings.renderer_dir.clone(), this.fallback(), settings.fsr)
+            let names = this.work.as_ref().is_some_and(|work| work.plugin_names);
+            (
+                settings.renderer_dir.clone(),
+                this.fallback(),
+                settings.fsr,
+                names,
+            )
         });
-        let prepared =
+        let mut prepared =
             aside(move || renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback, fsr))
                 .await
                 .flatten()?;
+        match aside(move || profiling::environment(names)).await.flatten() {
+            Ok(variables) => prepared.environment.extend(variables),
+            // That is no reason not to play.
+            Err(error) => eprintln!("Plugin names for profiling: {error:#}"),
+        }
         this.update(cx, |this, cx| {
             this.renderer = Some(prepared.state.clone());
             if let Some(session) = &this.session {
