@@ -71,7 +71,7 @@ The login itself is done by [XIVLauncher](https://github.com/goatcorp/FFXIVQuick
 ```sh
 rm -r ~/.local/lib/ffxivk-launcher ~/.local/bin/ffxivk-launcher
 rm ~/.local/share/applications/ffxivk-launcher.desktop
-rm ~/.local/share/icons/hicolor/scalable/apps/ffxivk-launcher.svg
+rm ~/.local/share/icons/hicolor/*/apps/ffxivk-launcher.*
 rm -r ~/.config/ffxivk-launcher ~/.local/share/ffxivk-launcher ~/.cache/ffxivk-launcher ~/.local/share/ffxivk
 ```
 
@@ -83,4 +83,4 @@ Keep XIVLauncher's folder if you use XIVLauncher.
 
 ## License
 
-GPL-3.0-or-later, like XIVLauncher, whose code the helper program is built on. The font is made from [Pretendard](https://github.com/orioncactus/pretendard) ([license](assets/fonts/OFL.txt)), and the icons come from [Lucide](assets/icons/LICENSE-LUCIDE). The game's artwork and logo belong to Square Enix. They are not part of this project: the launcher downloads them from the official servers.
+GPL-3.0-or-later, like XIVLauncher, whose code the helper program is built on. The font is made from [Pretendard](https://github.com/orioncactus/pretendard) ([license](assets/fonts/OFL.txt)), and the icons in the window come from [Lucide](assets/icons/LICENSE-LUCIDE). The app icon was generated with OpenAI's GPT Image 2.6 and shows a chocobo, a creature from Final Fantasy. The game's artwork and logo belong to Square Enix. They are not part of this project: the launcher downloads them from the official servers.
