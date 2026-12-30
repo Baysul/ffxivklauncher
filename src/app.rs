@@ -72,6 +72,8 @@ pub enum Action {
     ToggleOverlay,
     ToggleGamePerformance,
     ToggleFsr,
+    ToggleGeneration,
+    ToggleReshade,
     ToggleDalamud,
     TogglePluginNames,
     ToggleSteam,
@@ -745,6 +747,16 @@ impl Launcher {
                 self.flip("fsr");
                 self.change(cx, |settings| settings.fsr = !settings.fsr);
             }
+            Action::ToggleGeneration => {
+                self.flip("generation");
+                self.change(cx, |settings| {
+                    settings.frame_generation = !settings.frame_generation;
+                });
+            }
+            Action::ToggleReshade => {
+                self.flip("reshade");
+                self.change(cx, |settings| settings.reshade = !settings.reshade);
+            }
             Action::ToggleDalamud => {
                 let on = !self.dalamud();
                 self.flip("dalamud");
@@ -1268,19 +1280,23 @@ impl Launcher {
         game_dir: PathBuf,
         cx: &mut gpui::AsyncApp,
     ) -> Result<Option<renderer::Prepared>> {
-        let (renderer_dir, fallback, fsr, names) = this.update(cx, |this, cx| {
+        let (renderer_dir, fallback, wanted, names) = this.update(cx, |this, cx| {
             this.set_work("Starting the game", "", cx);
             let settings = &this.settings;
-            let names = this.work.as_ref().is_some_and(|work| work.plugin_names);
+            let work = this.work.as_ref();
             (
                 settings.renderer_dir.clone(),
                 this.fallback(),
-                settings.fsr,
-                names,
+                renderer::Wanted {
+                    fsr: settings.fsr,
+                    generation: settings.frame_generation,
+                    reshade: settings.reshade,
+                },
+                work.is_some_and(|work| work.plugin_names),
             )
         });
         let mut prepared =
-            aside(move || renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback, fsr))
+            aside(move || renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback, wanted))
                 .await
                 .flatten()?;
         match aside(move || profiling::environment(names)).await.flatten() {

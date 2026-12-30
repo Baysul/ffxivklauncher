@@ -60,6 +60,10 @@ pub struct Settings {
     pub game_performance: Option<bool>,
     /// AMD's upscaler in place of NVIDIA's, if the renderer has it.
     pub fsr: bool,
+    /// An image between every two that the game draws. Only with `fsr`.
+    pub frame_generation: bool,
+    /// Effects of the player's own ReShade.
+    pub reshade: bool,
     pub art: Art,
     pub theme: Theme,
     pub still_art: bool,

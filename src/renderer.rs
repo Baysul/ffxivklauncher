@@ -19,8 +19,11 @@ use tempfile::{Builder, NamedTempFile, TempPath};
 
 const D3D11: &str = "d3d11.dll";
 const COMPILER: &str = "ffxivk_dxbc.dll";
-/// AMD's library for FSR. We never put it there: it may not be passed on.
+/// AMD's libraries for FSR. We never put them there: they may not be passed on.
 pub const UPSCALER: &str = "amd_fidelityfx_upscaler_vk.dll";
+pub const GENERATOR: &str = "amd_fidelityfx_framegeneration_vk.dll";
+/// The player puts it there, with its settings and effects.
+pub const RESHADE: &str = "ReShade64.dll";
 /// The start of the names of our unfinished files in the game folder.
 const UNFINISHED: &str = ".ffxivk-launcher-";
 /// The end of the name of a file that is looked at once more before it is deleted.
@@ -33,7 +36,9 @@ pub enum State {
         game_version: String,
         /// The name of the build, if it has one.
         build: Option<String>,
-        fsr: Fsr,
+        fsr: Extra,
+        generation: Extra,
+        reshade: Extra,
     },
     /// ffxivk does not recognize this game version.
     Unsupported {
@@ -44,25 +49,25 @@ pub enum State {
     Foreign,
 }
 
-/// Whether the game can have FSR.
+/// Whether the game can have something that needs a library of others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fsr {
+pub enum Extra {
     Ready,
     /// Nobody has tested it with this build.
     Untested,
-    /// AMD's library is not beside the game's program.
+    /// The library is not beside the game's program.
     NoLibrary,
 }
 
-impl Fsr {
-    fn look(version: Option<&Version>, game: &Path) -> Self {
+impl Extra {
+    fn look(is_tested: bool, library: &str, game: &Path) -> Self {
         let has_library = || {
             let entries = fs::read_dir(game).into_iter().flatten().flatten();
             entries
                 .into_iter()
-                .any(|entry| entry.file_name().eq_ignore_ascii_case(UPSCALER))
+                .any(|entry| entry.file_name().eq_ignore_ascii_case(library))
         };
-        if !version.is_some_and(|version| version.fsr) {
+        if !is_tested {
             Self::Untested
         } else if has_library() {
             Self::Ready
@@ -72,12 +77,24 @@ impl Fsr {
     }
 }
 
+/// What the player wants. It is only turned on if it is ready.
+#[derive(Clone, Copy)]
+pub struct Wanted {
+    pub fsr: bool,
+    pub generation: bool,
+    pub reshade: bool,
+}
+
 /// `version.json` beside the renderer, from `scripts/stage-renderer.sh`.
 #[derive(Deserialize)]
 struct Version {
     name: String,
-    /// The tests with FSR passed.
+    /// The tests with these passed.
     fsr: bool,
+    #[serde(default)]
+    generation: bool,
+    #[serde(default)]
+    reshade: bool,
     /// The SHA-256 of the `d3d11.dll` that this is about.
     d3d11: String,
 }
@@ -119,9 +136,14 @@ fn compatibility(renderer_dir: &Path, game: &Path, source: Option<&Pair>) -> Sta
         .join(".");
     if recognizes(renderer_dir, &game.join("ffxiv_dx11.exe")) {
         let version = Version::read(renderer_dir, source);
+        let look = |is_tested: fn(&Version) -> bool, library| {
+            Extra::look(version.as_ref().is_some_and(is_tested), library, game)
+        };
         State::Ready {
             game_version,
-            fsr: Fsr::look(version.as_ref(), game),
+            fsr: look(|version| version.fsr, UPSCALER),
+            generation: look(|version| version.generation, GENERATOR),
+            reshade: look(|version| version.reshade, RESHADE),
             build: version.map(|version| version.name),
         }
     } else {
@@ -141,13 +163,11 @@ pub struct Prepared {
 ///
 /// If the game folder has a `d3d11.dll` that is not ours, or ffxivk is not installed, this is no error:
 /// the game starts without ffxivk.
-///
-/// `fsr`: the player wants it. It is only turned on if it is ready.
 pub fn prepare(
     renderer_dir: Option<&Path>,
     game_dir: &Path,
     fallback: bool,
-    fsr: bool,
+    wanted: Wanted,
 ) -> Result<Prepared> {
     ensure!(
         xivlauncher::is_game_dir(game_dir),
@@ -167,7 +187,17 @@ pub fn prepare(
     let mut record = Record::load();
     clean_up(&game, &record)?;
     let found = Found::read(&game)?;
-    if !fallback && let (State::Ready { fsr: available, .. }, Some(source)) = (&state, &source) {
+    if !fallback
+        && let (
+            State::Ready {
+                fsr,
+                generation,
+                reshade,
+                ..
+            },
+            Some(source),
+        ) = (&state, &source)
+    {
         if found.is_foreign(&record, Some(source)) {
             return Ok(Prepared::fallback(State::Foreign));
         }
@@ -185,15 +215,20 @@ pub fn prepare(
         let log = NamedTempFile::new_in(settings::data_dir())
             .ok()
             .and_then(|file| file.persist(path).ok());
-        let fsr = if fsr && *available == Fsr::Ready {
-            "on"
-        } else {
-            "off"
-        };
-        let environment = BTreeMap::from([
-            ("FFXIVK_LOG".into(), windows),
-            ("FFXIVK_FSR".into(), fsr.into()),
-        ]);
+        let mut environment = BTreeMap::from([("FFXIVK_LOG".into(), windows)]);
+        // Frames in between are made from what FSR gets.
+        let has_fsr = wanted.fsr && *fsr == Extra::Ready;
+        for (name, is_on) in [
+            ("FFXIVK_FSR", has_fsr),
+            (
+                "FFXIVK_FRAME_GENERATION",
+                has_fsr && wanted.generation && *generation == Extra::Ready,
+            ),
+            ("FFXIVK_RESHADE", wanted.reshade && *reshade == Extra::Ready),
+        ] {
+            let value = if is_on { "on" } else { "off" };
+            environment.insert(name.into(), value.into());
+        }
         return Ok(Prepared {
             environment,
             state,

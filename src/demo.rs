@@ -4,7 +4,7 @@
 use crate::{
     app::{Game, Launcher, Page, Progress, Work},
     proton::Proton,
-    renderer::{Fsr, State},
+    renderer::{Extra, State},
     session::{ErrorCode, Step},
     settings::{Art, Theme},
     words::{self, Notice},
@@ -42,7 +42,9 @@ pub fn show(this: &mut Launcher, states: &[String], cx: &mut Context<Launcher>) 
     this.renderer = Some(State::Ready {
         game_version: "2026.11.25".into(),
         build: Some("live6".into()),
-        fsr: Fsr::Ready,
+        fsr: Extra::Ready,
+        generation: Extra::Ready,
+        reshade: Extra::Ready,
     });
     for state in states {
         apply(this, state, cx);
@@ -92,13 +94,22 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         "nomangohud" => this.mangohud = false,
         "nogameperformance" => this.has_game_performance = false,
         "fsr" => this.settings.fsr = true,
+        "generation" => this.settings.frame_generation = true,
+        "reshade" => this.settings.reshade = true,
         "nodalamud" => this.settings.dalamud = Some(false),
         "nofsr" | "nolibrary" => {
-            if let Some(State::Ready { fsr, .. }) = &mut this.renderer {
-                *fsr = match state {
-                    "nofsr" => Fsr::Untested,
-                    _ => Fsr::NoLibrary,
+            if let Some(State::Ready {
+                fsr,
+                generation,
+                reshade,
+                ..
+            }) = &mut this.renderer
+            {
+                let missing = match state {
+                    "nofsr" => Extra::Untested,
+                    _ => Extra::NoLibrary,
                 };
+                (*fsr, *generation, *reshade) = (missing, missing, missing);
             }
         }
         "missing" => this.renderer = Some(State::Missing),

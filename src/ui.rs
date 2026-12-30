@@ -4,7 +4,7 @@ use crate::{
     art::{self, Shown},
     backdrops::{self, BACKDROPS, COLUMNS},
     look::{Look, WHITE},
-    renderer::{self, Fsr, Problem},
+    renderer::{self, Extra, Problem},
     settings::{Art, Theme},
     words::{self, Notice},
 };
@@ -1224,23 +1224,28 @@ impl Launcher {
                 w,
                 cx,
             ));
-        let fsr = match &self.renderer {
-            Some(renderer::State::Ready { fsr, .. })
-                if !self.fallback() && self.renderer_problem().is_none() =>
-            {
-                match fsr {
-                    Fsr::Ready => "Also choose NVIDIA DLSS in the game’s graphics settings".into(),
-                    Fsr::Untested => "Not tested with this build of ffxivk, so it stays off".into(),
-                    Fsr::NoLibrary => {
-                        format!(
-                            "Needs AMD’s {} beside the game’s program",
-                            renderer::UPSCALER
-                        )
-                    }
-                }
-            }
-            _ => "Only works while ffxivk draws the game".into(),
+        let is_drawing = !self.fallback() && self.renderer_problem().is_none();
+        let extras = match &self.renderer {
+            Some(renderer::State::Ready {
+                fsr,
+                generation,
+                reshade,
+                ..
+            }) if is_drawing => Some((*fsr, *generation, *reshade)),
+            _ => None,
         };
+        // What is missing, or what it does.
+        let extra = |state: Option<Extra>, library: &str, text: &str| match state {
+            Some(Extra::Ready) => text.to_string(),
+            Some(Extra::Untested) => "Not tested with this build of ffxivk, so it stays off".into(),
+            Some(Extra::NoLibrary) => format!("Needs {library} beside the game’s program"),
+            None => "Only works while ffxivk draws the game".into(),
+        };
+        let fsr = extra(
+            extras.map(|(fsr, ..)| fsr),
+            renderer::UPSCALER,
+            "Also choose NVIDIA DLSS in the game’s graphics settings",
+        );
         let fsr = setting_row(true, look)
             .child(self.setting("AMD FSR 4", fsr))
             .child(self.switch(
@@ -1248,6 +1253,40 @@ impl Launcher {
                 "AMD FSR 4",
                 self.settings.fsr,
                 Action::ToggleFsr,
+                w,
+                cx,
+            ));
+        let generation = extra(
+            extras.map(|(_, generation, _)| generation),
+            renderer::GENERATOR,
+            if self.settings.fsr {
+                "Smooths low frame rates on a fast screen. Turn off the game’s frame limit"
+            } else {
+                "Only works together with AMD FSR 4"
+            },
+        );
+        let generation = setting_row(true, look)
+            .child(self.setting("Frame generation", generation))
+            .child(self.switch(
+                "generation",
+                "Frame generation",
+                self.settings.frame_generation,
+                Action::ToggleGeneration,
+                w,
+                cx,
+            ));
+        let reshade = extra(
+            extras.map(|(.., reshade)| reshade),
+            renderer::RESHADE,
+            "Your ReShade effects, on the scene and not on the UI",
+        );
+        let reshade = setting_row(true, look)
+            .child(self.setting("ReShade", reshade))
+            .child(self.switch(
+                "reshade",
+                "ReShade",
+                self.settings.reshade,
+                Action::ToggleReshade,
                 w,
                 cx,
             ));
@@ -1270,6 +1309,8 @@ impl Launcher {
             .child(state)
             .child(fallback)
             .child(fsr)
+            .child(generation)
+            .child(reshade)
             .child(overlay)
     }
 

@@ -43,6 +43,10 @@ Do the same for an update: the launcher uses it from the next start of the game.
 
 For AMD FSR 4, turn it on in the launcher's settings, then choose NVIDIA DLSS in the game's graphics settings: the game takes one for the other. It needs a build that was tested with FSR, and AMD's `amd_fidelityfx_upscaler_vk.dll` beside `ffxiv_dx11.exe`, which is not included.
 
+Frame generation and ReShade have their own switches there. Frame generation needs FSR 4 and AMD's `amd_fidelityfx_framegeneration_vk.dll`, and ReShade needs your `ReShade64.dll`, both in the same folder.
+
+Press Ctrl+F10 in the game to show the frame rate and to switch these on or off while you play. What is off in the launcher when the game starts cannot be switched on later.
+
 ## Your password
 
 - It is sent to Square Enix to log in, once for each time you press the button, and to nobody else.

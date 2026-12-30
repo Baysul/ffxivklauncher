@@ -9,7 +9,7 @@
 #   stage-renderer.sh --back           Swaps the renderer with the one before it.
 #
 # ffxivk-sigcheck tells the launcher which versions of the game the renderer knows. version.json says which build it is, and
-# whether FSR was tested with it. Both are optional.
+# whether FSR, frame generation and ReShade were tested with it. Both are optional.
 set -euo pipefail
 fail() {
     echo "$*" >&2
@@ -95,10 +95,8 @@ if [[ -f $from/MANIFEST ]]; then
         fi
     done
     [[ $passed ]] || fail "The tests of $from did not all pass, or belong to other files."
-    fsr=false
-    if grep -q '^step [0-9]* fsr-' "$passed"; then
-        fsr=true
-    fi
+    # Whether the steps with this in their names were among them.
+    has() { if grep -q "^step [0-9]* $1-" "$passed"; then echo true; else echo false; fi; }
     if [[ ! -f $check && -f $from/source/Cargo.toml ]]; then
         echo "Building ffxivk-sigcheck from the package's source"
         nice cargo build --quiet --release --locked --manifest-path "$from/source/Cargo.toml" --target-dir "$new/target" \
@@ -107,7 +105,7 @@ if [[ -f $from/MANIFEST ]]; then
     fi
     name=$(basename "$from")
     [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || fail "The name of the folder is shown in the launcher, so only letters, digits, dots, - and _ may be in it."
-    printf '{"name":"%s","fsr":%s,"d3d11":"%s"}\n' "$name" "$fsr" "$(sha256sum < "$new/d3d11.dll" | cut -d' ' -f1)" > "$new/version.json"
+    printf '{"name":"%s","fsr":%s,"generation":%s,"reshade":%s,"d3d11":"%s"}\n' "$name" "$(has fsr)" "$(has generation)" "$(has reshade)" "$(sha256sum < "$new/d3d11.dll" | cut -d' ' -f1)" > "$new/version.json"
 elif [[ -f $from/version.json ]]; then
     install -m 644 "$from/version.json" "$new/"
 fi
