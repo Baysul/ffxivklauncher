@@ -45,7 +45,7 @@ For AMD FSR 4, turn it on in the launcher's settings, then choose NVIDIA DLSS in
 
 Frame generation and ReShade have their own switches there. Frame generation needs FSR 4 and AMD's `amd_fidelityfx_framegeneration_vk.dll`, and ReShade needs your `ReShade64.dll`, both in the same folder.
 
-Press Ctrl+F10 in the game to show the frame rate and to switch these on or off while you play. What is off in the launcher when the game starts cannot be switched on later.
+Press Ctrl+F11 in the game to show the frame rate and to switch these on or off while you play. What is off in the launcher when the game starts cannot be switched on later. You can choose another key with "Overlay key" in the launcher's settings.
 
 ## Your password
 

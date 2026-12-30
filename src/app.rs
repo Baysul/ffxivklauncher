@@ -3,7 +3,7 @@ use crate::{
     art::{self, Shown},
     backdrops::{BACKDROPS, COLUMNS},
     look::Look,
-    motion, notification, plugins, profiling,
+    motion, notification, overlay, plugins, profiling,
     proton::{self, Proton},
     renderer, secrets,
     session::{self, Event, Secret, Session},
@@ -16,7 +16,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyBinding,
-    PathPromptOptions, ScrollHandle, Subscription, Task, TitlebarOptions, Window,
+    Keystroke, PathPromptOptions, ScrollHandle, Subscription, Task, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use std::{
@@ -70,6 +70,9 @@ pub enum Action {
     MoreProtons,
     ToggleFallback,
     ToggleOverlay,
+    /// The next key is the new one for ffxivk's overlay.
+    AskKey,
+    KeepKey,
     ToggleGamePerformance,
     ToggleFsr,
     ToggleGeneration,
@@ -164,6 +167,14 @@ pub struct Background {
     stop: Arc<AtomicBool>,
 }
 
+/// The settings wait for a new key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Waiting,
+    /// The last one cannot be used.
+    Refused,
+}
+
 /// The button over the artwork that opens to all backgrounds.
 #[derive(Default)]
 pub struct Picker {
@@ -194,8 +205,11 @@ pub struct Launcher {
     pub renderer_checked: bool,
     /// They are being looked at on request.
     pub renderer_looking: bool,
-    /// The overlay needs it.
+    /// The performance overlay needs it.
     pub mangohud: bool,
+    /// Opens ffxivk's own overlay, see `overlay`.
+    pub overlay_key: String,
+    pub asked_key: Option<Asked>,
     /// CachyOS has it. Its switch is only shown there.
     pub has_game_performance: bool,
     pub login_closed: bool,
@@ -257,6 +271,7 @@ struct Found {
     protons: Vec<Proton>,
     mangohud: bool,
     game_performance: bool,
+    overlay_key: String,
 }
 
 fn look(settings: &Settings) -> Found {
@@ -268,6 +283,7 @@ fn look(settings: &Settings) -> Found {
         protons: proton::installed(),
         mangohud: is_installed("mangohud"),
         game_performance: is_installed("game-performance"),
+        overlay_key: overlay::key(),
         defaults,
     }
 }
@@ -320,6 +336,8 @@ impl Launcher {
             renderer_checked: false,
             renderer_looking: false,
             mangohud: true,
+            overlay_key: overlay::USUAL.into(),
+            asked_key: None,
             has_game_performance: true,
             login_closed: false,
             page: Page::Login,
@@ -525,6 +543,10 @@ impl Launcher {
             self.act(Action::CloseMenu, window, cx);
             return;
         }
+        if self.asked_key.is_some() {
+            self.act(Action::KeepKey, window, cx);
+            return;
+        }
         if self.picker_has_keys(window) {
             self.act(Action::ClosePicker, window, cx);
         }
@@ -551,6 +573,8 @@ impl Launcher {
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_some() {
             self.act(Action::CloseMenu, window, cx);
+        } else if self.asked_key.is_some() {
+            self.act(Action::KeepKey, window, cx);
         } else if self.picker.open.is_some() {
             self.act(Action::ClosePicker, window, cx);
         } else if self.page == Page::Settings {
@@ -599,6 +623,38 @@ impl Launcher {
         self.menu_scroll.scroll_to_item(next);
         cx.notify();
         true
+    }
+
+    /// Takes the pressed key for ffxivk's overlay, or waits for another one.
+    pub fn take_key(&mut self, pressed: &Keystroke, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(key) = overlay::name(pressed) else {
+            self.asked_key = Some(Asked::Refused);
+            return;
+        };
+        self.asked_key = None;
+        self.overlay_key.clone_from(&key);
+        if self.demo {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let saved = aside(move || (overlay::set_key(&key), overlay::key())).await;
+            let _ = this.update(cx, |this, cx| {
+                let error = match saved {
+                    Ok((result, key)) => {
+                        this.overlay_key = key;
+                        result.err()
+                    }
+                    Err(error) => Some(error),
+                };
+                if let Some(error) = error {
+                    let title = "The overlay key couldn’t be saved";
+                    this.tell(Notice::new(title, reason(&error)), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // The picker of backgrounds. It opens under the pointer, or with the keyboard.
@@ -741,6 +797,12 @@ impl Launcher {
                 self.flip("overlay");
                 self.change(cx, |settings| settings.overlay = !settings.overlay);
             }
+            Action::AskKey => {
+                self.asked_key = Some(Asked::Waiting);
+                let button = self.handle("key", cx);
+                window.focus(&button, cx);
+            }
+            Action::KeepKey => self.asked_key = None,
             Action::ToggleGamePerformance => {
                 let on = !self.game_performance();
                 self.flip("performance");
@@ -976,6 +1038,7 @@ impl Launcher {
                 this.game_dir = found.game_dir;
                 this.protons = Some(found.protons);
                 this.mangohud = found.mangohud;
+                this.overlay_key = found.overlay_key;
                 this.has_game_performance = found.game_performance;
                 this.game = if found.is_game {
                     Game::Found

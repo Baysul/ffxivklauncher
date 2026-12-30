@@ -2,7 +2,7 @@
 //! Only the pictures in the cache are real.
 //! `ffxivk-launcher --show signin,Graha`
 use crate::{
-    app::{Game, Launcher, Page, Progress, Work},
+    app::{Asked, Game, Launcher, Page, Progress, Work},
     proton::Proton,
     renderer::{Extra, State},
     session::{ErrorCode, Step},
@@ -92,6 +92,8 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         }
         "checked" => this.renderer_checked = true,
         "nomangohud" => this.mangohud = false,
+        "askedkey" => this.asked_key = Some(Asked::Waiting),
+        "refusedkey" => this.asked_key = Some(Asked::Refused),
         "nogameperformance" => this.has_game_performance = false,
         "fsr" => this.settings.fsr = true,
         "generation" => this.settings.frame_generation = true,

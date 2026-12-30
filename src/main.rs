@@ -7,6 +7,7 @@ mod demo;
 mod look;
 mod motion;
 mod notification;
+mod overlay;
 mod plugins;
 mod profiling;
 mod proton;

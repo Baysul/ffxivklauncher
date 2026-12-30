@@ -1,6 +1,8 @@
 //! The layout. `r(16.)` is 16 px in a window of 1280×720, and everything grows with the window.
 use crate::{
-    app::{Action, Escape, FADE, Game, Launcher, Page, Progress, TabNext, TabPrevious, Work},
+    app::{
+        Action, Asked, Escape, FADE, Game, Launcher, Page, Progress, TabNext, TabPrevious, Work,
+    },
     art::{self, Shown},
     backdrops::{self, BACKDROPS, COLUMNS},
     look::{Look, WHITE},
@@ -1292,6 +1294,23 @@ impl Launcher {
                 w,
                 cx,
             ));
+        let key = extra(
+            extras.map(|_| Extra::Ready),
+            "",
+            "Opens ffxivk’s frame rate and switches in the game",
+        );
+        let key = setting_row(true, look)
+            .child(self.setting(
+                "Overlay key",
+                match self.asked_key {
+                    None => key,
+                    Some(Asked::Waiting) => format!("Esc keeps {}", self.overlay_key),
+                    Some(Asked::Refused) => {
+                        "Not that one. Take an F key, or a letter with Ctrl or Alt".into()
+                    }
+                },
+            ))
+            .child(self.key_button(w, cx));
         let overlay = if self.mangohud {
             self.or_later("Shows frame rate and temperatures with MangoHud")
         } else {
@@ -1313,7 +1332,53 @@ impl Launcher {
             .child(fsr)
             .child(generation)
             .child(reshade)
+            .child(key)
             .child(overlay)
+    }
+
+    /// Shows the key for ffxivk's overlay. A click has it wait for another one.
+    fn key_button(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
+        let look = self.look();
+        let button = if self.asked_key.is_some() {
+            let handle = self.handle("key", cx);
+            // Not a button meanwhile: Enter and Space are keys like all others.
+            div()
+                .id("asked-key")
+                .role(Role::Button)
+                .aria_label("Press the new overlay key")
+                .track_focus(&handle)
+                .block_mouse_except_scroll()
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if !event.is_held {
+                        this.take_key(&event.keystroke, cx);
+                    }
+                    cx.stop_propagation();
+                }))
+                .on_mouse_down_out(cx.listener(|this, _, w, cx| {
+                    this.act(Action::KeepKey, w, cx);
+                }))
+                .relative()
+                .flex()
+                .items_center()
+                .rounded(r(8.))
+                .bg(look.wash(0x38))
+                .child(ring(2., 12., &look))
+                .child("Press a key…")
+        } else {
+            let key = self.overlay_key.clone();
+            let name = format!("Overlay key, {key}. Change");
+            self.press("key", name, Action::AskKey, Shape { radius: 8. }, w, cx)
+                .bg(look.wash(0x24))
+                .hover(move |s| s.bg(look.wash(0x38)))
+                .child(key)
+        };
+        button
+            .flex_none()
+            .justify_center()
+            .min_w(r(120.))
+            .h(r(34.))
+            .px(r(14.))
+            .font_weight(MEDIUM)
     }
 
     fn game_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
