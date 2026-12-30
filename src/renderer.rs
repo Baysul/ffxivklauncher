@@ -3,7 +3,7 @@
 //! `d3d11.dll` makes the game use ffxivk, so it is the last file to arrive and the first to go.
 //! Whatever interrupts us, the game then finds both files or uses DXVK.
 use crate::{settings, xivlauncher};
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -524,19 +524,29 @@ fn clean_up(game: &Path, record: &Record) -> Result<()> {
 
 /// A game that is just starting could load one old and one new file.
 fn ensure_not_running(game: &Path) -> Result<()> {
-    let game = fs::metadata(game)?;
+    ensure!(
+        !is_game_running(Some(game))?,
+        "The game is running, and the renderer cannot be changed meanwhile"
+    );
+    Ok(())
+}
+
+/// `folder`: only the game from this one.
+pub fn is_game_running(folder: Option<&Path>) -> Result<bool> {
+    let wanted = folder.map(fs::metadata).transpose()?;
     for process in fs::read_dir("/proc")?.flatten() {
         let process = process.path();
         // The names of processes that are not ours or have just ended cannot be read.
         let name = fs::read_to_string(process.join("comm")).unwrap_or_default();
         let folder = fs::metadata(process.join("cwd"));
-        if name.trim() == "ffxiv_dx11.exe"
-            && folder.is_ok_and(|dir| (dir.dev(), dir.ino()) == (game.dev(), game.ino()))
-        {
-            bail!("The game is running, and the renderer cannot be changed meanwhile");
+        let is_wanted = wanted.as_ref().is_none_or(|wanted| {
+            folder.is_ok_and(|dir| (dir.dev(), dir.ino()) == (wanted.dev(), wanted.ino()))
+        });
+        if name.trim() == "ffxiv_dx11.exe" && is_wanted {
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Asks `ffxivk-sigcheck`. Without a clear no, the answer is yes: the renderer checks the game again

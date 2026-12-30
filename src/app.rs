@@ -3,7 +3,7 @@ use crate::{
     art::{self, Shown},
     backdrops::{BACKDROPS, COLUMNS},
     look::Look,
-    motion, notification, profiling,
+    motion, notification, plugins, profiling,
     proton::{self, Proton},
     renderer, secrets,
     session::{self, Event, Secret, Session},
@@ -75,6 +75,7 @@ pub enum Action {
     ToggleGeneration,
     ToggleReshade,
     ToggleDalamud,
+    ToggleSlowPlugins,
     TogglePluginNames,
     ToggleSteam,
     ToggleStill,
@@ -129,6 +130,8 @@ pub struct Work {
     pub fallback: bool,
     /// The name of the Proton build that this game gets. The settings can change meanwhile.
     pub proton: String,
+    /// The game waits for plugins, see `plugins`. None: without Dalamud.
+    pub fast_plugins: Option<bool>,
     /// .NET writes down which code belongs to which plugin.
     pub plugin_names: bool,
 }
@@ -762,6 +765,12 @@ impl Launcher {
                 self.flip("dalamud");
                 self.change(cx, |settings| settings.dalamud = Some(on));
             }
+            Action::ToggleSlowPlugins => {
+                self.flip("plugins");
+                self.change(cx, |settings| {
+                    settings.slow_plugins = !settings.slow_plugins;
+                });
+            }
             Action::TogglePluginNames => {
                 self.flip("names");
                 self.change(cx, |settings| {
@@ -1114,6 +1123,7 @@ impl Launcher {
             can_cancel: true,
             fallback,
             proton: name,
+            fast_plugins: self.dalamud().then_some(!self.settings.slow_plugins),
             plugin_names: self.settings.plugin_names && self.dalamud(),
             ..Work::default()
         });
@@ -1280,7 +1290,7 @@ impl Launcher {
         game_dir: PathBuf,
         cx: &mut gpui::AsyncApp,
     ) -> Result<Option<renderer::Prepared>> {
-        let (renderer_dir, fallback, wanted, names) = this.update(cx, |this, cx| {
+        let (renderer_dir, fallback, wanted, fast, names) = this.update(cx, |this, cx| {
             this.set_work("Starting the game", "", cx);
             let settings = &this.settings;
             let work = this.work.as_ref();
@@ -1292,6 +1302,7 @@ impl Launcher {
                     generation: settings.frame_generation,
                     reshade: settings.reshade,
                 },
+                work.and_then(|work| work.fast_plugins),
                 work.is_some_and(|work| work.plugin_names),
             )
         });
@@ -1299,6 +1310,10 @@ impl Launcher {
             aside(move || renderer::prepare(renderer_dir.as_deref(), &game_dir, fallback, wanted))
                 .await
                 .flatten()?;
+        if let Some(fast) = fast {
+            let variables = aside(move || plugins::environment(fast)).await?;
+            prepared.environment.extend(variables);
+        }
         match aside(move || profiling::environment(names)).await.flatten() {
             Ok(variables) => prepared.environment.extend(variables),
             // That is no reason not to play.

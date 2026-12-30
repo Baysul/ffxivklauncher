@@ -905,11 +905,13 @@ impl Launcher {
             .has_game_performance
             .then(|| self.performance_row(w, cx));
         let dalamud = self.dalamud_row(w, cx);
+        let plugins = self.dalamud().then(|| self.plugins_row(w, cx));
         let names = self.dalamud().then(|| self.names_row(w, cx));
         let account = self.account_row(w, cx);
         let game = column()
             .child(game)
             .child(dalamud)
+            .children(plugins)
             .children(names)
             .children(performance)
             .child(account);
@@ -1667,6 +1669,23 @@ impl Launcher {
                 "Dalamud",
                 self.dalamud(),
                 Action::ToggleDalamud,
+                w,
+                cx,
+            ))
+    }
+
+    fn plugins_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        setting_row(true, look)
+            .child(self.setting(
+                "Wait for plugins at the start",
+                self.or_later("Keeps the title screen from staying black"),
+            ))
+            .child(self.switch(
+                "plugins",
+                "Wait for plugins at the start",
+                !self.settings.slow_plugins,
+                Action::ToggleSlowPlugins,
                 w,
                 cx,
             ))

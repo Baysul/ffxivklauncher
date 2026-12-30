@@ -73,6 +73,8 @@ pub struct Settings {
     pub steam: Option<bool>,
     /// None: as in XIVLauncher.
     pub dalamud: Option<bool>,
+    /// Without what `plugins` does.
+    pub slow_plugins: bool,
     /// For a profiler, see `profiling`.
     pub plugin_names: bool,
     pub renderer_dir: Option<PathBuf>,
