@@ -205,7 +205,7 @@ pub struct Launcher {
     pub renderer_checked: bool,
     /// They are being looked at on request.
     pub renderer_looking: bool,
-    /// The performance overlay needs it.
+    /// It is there for games that DXVK draws.
     pub mangohud: bool,
     /// Opens ffxivk's own overlay, see `overlay`.
     pub overlay_key: String,
@@ -408,6 +408,13 @@ impl Launcher {
 
     pub fn renderer_problem(&self) -> Option<renderer::Problem> {
         self.work.as_ref()?.renderer_problem
+    }
+
+    /// MangoHud is only for DXVK, because ffxivk has its own overlay. `fallback`: as in `play`.
+    fn shows_mangohud(&self, fallback: bool) -> bool {
+        // Until the renderer has been looked at, it most likely draws.
+        let is_ours = matches!(self.renderer, None | Some(renderer::State::Ready { .. }));
+        self.settings.overlay && (fallback || self.fallback() || !is_ours)
     }
 
     pub fn game_performance(&self) -> bool {
@@ -1170,7 +1177,7 @@ impl Launcher {
             otp: Secret(self.otp.read(cx).text().to_owned()),
             steam: self.steam(),
             proton: dir,
-            overlay: self.settings.overlay,
+            overlay: self.shows_mangohud(fallback),
             game_performance: self.game_performance(),
             dalamud: self.dalamud(),
         };

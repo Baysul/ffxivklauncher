@@ -1312,15 +1312,15 @@ impl Launcher {
             ))
             .child(self.key_button(w, cx));
         let overlay = if self.mangohud {
-            self.or_later("Shows frame rate and temperatures with MangoHud")
+            self.or_later("Shows frame rate and temperatures, only while DXVK draws the game")
         } else {
-            "Needs MangoHud, which isn’t installed"
+            "It isn’t installed"
         };
         let overlay = setting_row(true, look)
-            .child(self.setting("Performance overlay", overlay))
+            .child(self.setting("MangoHud", overlay))
             .child(self.switch(
                 "overlay",
-                "Performance overlay",
+                "MangoHud",
                 self.settings.overlay,
                 Action::ToggleOverlay,
                 w,

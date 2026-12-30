@@ -12,7 +12,7 @@ An unofficial Linux launcher for Final Fantasy XIV. It logs in, updates the game
 - `aria2` for updates, and OpenSSL.
 - KWallet or GNOME Keyring, if it should remember your password.
 - A desktop portal, to choose the game folder. KDE and GNOME have one.
-- `ffmpeg` for animated backgrounds, and MangoHud for the performance overlay. Both are optional.
+- `ffmpeg` for animated backgrounds, and MangoHud to show the frame rate with DXVK. Both are optional.
 - On CachyOS, `game-performance` is used while you play. You can turn it off in the settings.
 - Steam, running and logged in, if you bought the game there.
 
