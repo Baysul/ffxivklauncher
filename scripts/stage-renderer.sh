@@ -9,7 +9,7 @@
 #   stage-renderer.sh --back           Swaps the renderer with the one before it.
 #
 # ffxivk-sigcheck tells the launcher which versions of the game the renderer knows. version.json says which build it is, and
-# whether FSR, frame generation and ReShade were tested with it. Both are optional.
+# whether FSR, the choice of upscalers and presets, frame generation, Apex, Anti-Lag and ReShade were tested with it. Both are optional.
 set -euo pipefail
 fail() {
     echo "$*" >&2
@@ -105,7 +105,8 @@ if [[ -f $from/MANIFEST ]]; then
     fi
     name=$(basename "$from")
     [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || fail "The name of the folder is shown in the launcher, so only letters, digits, dots, - and _ may be in it."
-    printf '{"name":"%s","fsr":%s,"generation":%s,"reshade":%s,"d3d11":"%s"}\n' "$name" "$(has fsr)" "$(has generation)" "$(has reshade)" "$(sha256sum < "$new/d3d11.dll" | cut -d' ' -f1)" > "$new/version.json"
+    printf '{"name":"%s","fsr":%s,"upscalers":%s,"generation":%s,"apex":%s,"antilag":%s,"reshade":%s,"d3d11":"%s"}\n' "$name" \
+        "$(has fsr)" "$(has upscalers)" "$(has generation)" "$(has apex)" "$(has antilag)" "$(has reshade)" "$(sha256sum < "$new/d3d11.dll" | cut -d' ' -f1)" > "$new/version.json"
 elif [[ -f $from/version.json ]]; then
     install -m 644 "$from/version.json" "$new/"
 fi

@@ -22,6 +22,9 @@ const COMPILER: &str = "ffxivk_dxbc.dll";
 /// AMD's libraries for FSR. We never put them there: they may not be passed on.
 pub const UPSCALER: &str = "amd_fidelityfx_upscaler_vk.dll";
 pub const GENERATOR: &str = "amd_fidelityfx_framegeneration_vk.dll";
+/// The folder of Apex's library for frames in between, and where it can be. It has no licence, so the player gets it.
+pub const APEX: &str = "Apex Neural Rendering FG";
+const APEX_LIBRARY: &str = "dlssg/nvngx_dlssg.dll";
 /// The player puts it there, with its settings and effects.
 pub const RESHADE: &str = "ReShade64.dll";
 /// The start of the names of our unfinished files in the game folder.
@@ -36,9 +39,7 @@ pub enum State {
         game_version: String,
         /// The name of the build, if it has one.
         build: Option<String>,
-        fsr: Extra,
-        generation: Extra,
-        reshade: Extra,
+        extras: Extras,
     },
     /// ffxivk does not recognize this game version.
     Unsupported {
@@ -47,6 +48,29 @@ pub enum State {
     Missing,
     /// The game folder has a `d3d11.dll` that is not ours.
     Foreign,
+}
+
+/// What the game can have besides ffxivk itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extras {
+    pub fsr: Extra,
+    /// The player can choose an upscaler, among them one that needs no library, and a preset.
+    pub upscalers: bool,
+    pub generation: Extra,
+    pub apex: Extra,
+    pub anti_lag: bool,
+    pub reshade: Extra,
+}
+
+impl Extras {
+    pub fn has_generator(self) -> bool {
+        self.generation == Extra::Ready || self.apex == Extra::Ready
+    }
+
+    /// Whether something only needs a file that the player has to add.
+    pub fn lack_library(self) -> bool {
+        [self.fsr, self.generation, self.apex, self.reshade].contains(&Extra::NoLibrary)
+    }
 }
 
 /// Whether the game can have something that needs a library of others.
@@ -60,6 +84,20 @@ pub enum Extra {
 }
 
 impl Extra {
+    fn look_for_apex(is_tested: bool, game: &Path) -> Self {
+        // As it comes, and where OptiScaler wants it.
+        let mut folders = ["", "OptiScaler/custom"]
+            .iter()
+            .map(|place| game.join(place));
+        if !is_tested {
+            Self::Untested
+        } else if folders.any(|folder| folder.join(APEX).join(APEX_LIBRARY).is_file()) {
+            Self::Ready
+        } else {
+            Self::NoLibrary
+        }
+    }
+
     fn look(is_tested: bool, library: &str, game: &Path) -> Self {
         let has_library = || {
             let entries = fs::read_dir(game).into_iter().flatten().flatten();
@@ -92,7 +130,13 @@ struct Version {
     /// The tests with these passed.
     fsr: bool,
     #[serde(default)]
+    upscalers: bool,
+    #[serde(default)]
     generation: bool,
+    #[serde(default)]
+    apex: bool,
+    #[serde(default)]
+    antilag: bool,
     #[serde(default)]
     reshade: bool,
     /// The SHA-256 of the `d3d11.dll` that this is about.
@@ -136,14 +180,20 @@ fn compatibility(renderer_dir: &Path, game: &Path, source: Option<&Pair>) -> Sta
         .join(".");
     if recognizes(renderer_dir, &game.join("ffxiv_dx11.exe")) {
         let version = Version::read(renderer_dir, source);
-        let look = |is_tested: fn(&Version) -> bool, library| {
-            Extra::look(version.as_ref().is_some_and(is_tested), library, game)
-        };
+        let is = |is_tested: fn(&Version) -> bool| version.as_ref().is_some_and(is_tested);
+        let look = |is_tested, library| Extra::look(is(is_tested), library, game);
         State::Ready {
             game_version,
-            fsr: look(|version| version.fsr, UPSCALER),
-            generation: look(|version| version.generation, GENERATOR),
-            reshade: look(|version| version.reshade, RESHADE),
+            extras: Extras {
+                fsr: look(|version| version.fsr, UPSCALER),
+                // FSR is among them, so it has to be tested, too.
+                upscalers: is(|version| version.fsr && version.upscalers),
+                generation: look(|version| version.generation, GENERATOR),
+                // AMD's is what there is if Apex fails.
+                apex: Extra::look_for_apex(is(|version| version.generation && version.apex), game),
+                anti_lag: is(|version| version.antilag),
+                reshade: look(|version| version.reshade, RESHADE),
+            },
             build: version.map(|version| version.name),
         }
     } else {
@@ -187,17 +237,7 @@ pub fn prepare(
     let mut record = Record::load();
     clean_up(&game, &record)?;
     let found = Found::read(&game)?;
-    if !fallback
-        && let (
-            State::Ready {
-                fsr,
-                generation,
-                reshade,
-                ..
-            },
-            Some(source),
-        ) = (&state, &source)
-    {
+    if !fallback && let (State::Ready { extras, .. }, Some(source)) = (&state, &source) {
         if found.is_foreign(&record, Some(source)) {
             return Ok(Prepared::fallback(State::Foreign));
         }
@@ -216,15 +256,22 @@ pub fn prepare(
             .ok()
             .and_then(|file| file.persist(path).ok());
         let mut environment = BTreeMap::from([("FFXIVK_LOG".into(), windows)]);
-        // Frames in between are made from what FSR gets.
-        let has_fsr = wanted.fsr && *fsr == Extra::Ready;
+        // Frames in between are made from what the upscaler gets.
+        let has_fsr = wanted.fsr && extras.fsr == Extra::Ready;
         for (name, is_on) in [
             ("FFXIVK_FSR", has_fsr),
             (
                 "FFXIVK_FRAME_GENERATION",
-                has_fsr && wanted.generation && *generation == Extra::Ready,
+                has_fsr && wanted.generation && extras.has_generator(),
             ),
-            ("FFXIVK_RESHADE", wanted.reshade && *reshade == Extra::Ready),
+            // These three are the player's choice in `ffxivk.settings`, and this only says whether they can have them.
+            ("FFXIVK_UPSCALERS", extras.upscalers),
+            ("FFXIVK_APEX", extras.apex == Extra::Ready),
+            ("FFXIVK_ANTI_LAG", extras.anti_lag),
+            (
+                "FFXIVK_RESHADE",
+                wanted.reshade && extras.reshade == Extra::Ready,
+            ),
         ] {
             let value = if is_on { "on" } else { "off" };
             environment.insert(name.into(), value.into());

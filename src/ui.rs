@@ -1,12 +1,14 @@
 //! The layout. `r(16.)` is 16 px in a window of 1280×720, and everything grows with the window.
 use crate::{
     app::{
-        Action, Asked, Escape, FADE, Game, Launcher, Page, Progress, TabNext, TabPrevious, Work,
+        Action, Asked, Escape, FADE, Game, Launcher, Page, Progress, Tab, TabNext, TabPrevious,
+        Work,
     },
     art::{self, Shown},
     backdrops::{self, BACKDROPS, COLUMNS},
     look::{Look, WHITE},
-    renderer::{self, Extra, Problem},
+    overlay::{self, Choice, Generator, Preset, Upscaler},
+    renderer::{self, Extra, Extras, Problem},
     settings::{Art, Theme},
     words::{self, Notice},
 };
@@ -336,7 +338,10 @@ impl Launcher {
             .cursor_pointer()
             .track_focus(&handle)
             .on_click(cx.listener(move |this, _, w, cx| this.act(action, w, cx)))
-            .when(ringed, |s| s.child(ring(2., shape.radius + 4., &look)))
+            .when(ringed, |s| {
+                s.child(ring(2., shape.radius + 4., &look))
+                    .child(come_into_view(self))
+            })
     }
 
     /// A small square button with only an icon.
@@ -373,6 +378,8 @@ impl Launcher {
             .h(r(34.))
             .px(r(14.))
             .bg(look.wash(0x24))
+            .border_1()
+            .border_color(look.ink_at(0x33))
             .font_weight(MEDIUM)
             .hover(move |s| s.bg(look.wash(0x38)))
             .child(name)
@@ -415,6 +422,16 @@ impl Launcher {
         w: &Window,
         cx: &mut Cx,
     ) -> Stateful<Div> {
+        let track = self.track(id, on);
+        self.press(id, name, action, Shape { radius: 12. }, w, cx)
+            .role(Role::Switch)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .flex_none()
+            .child(track)
+    }
+
+    /// What a switch looks like. The knob slides if it was this one that was flipped last.
+    fn track(&self, id: &'static str, on: bool) -> Div {
         let look = self.look();
         let flipped = Some(self.flipped).filter(|(last, _)| *last == id);
         let knob = div().size(r(18.)).rounded(r(9.)).bg(rgb(WHITE));
@@ -429,14 +446,13 @@ impl Launcher {
                 .into_any_element(),
             None => place(knob, f32::from(on)).into_any_element(),
         };
-        self.press(id, name, action, Shape { radius: 12. }, w, cx)
-            .role(Role::Switch)
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        div()
             .flex_none()
             .w(r(42.))
             .h(r(24.))
             .p(r(3.))
-            .bg(if on { look.accent } else { look.ink_at(0x57) })
+            .rounded(r(12.))
+            .bg(if on { look.accent } else { look.border })
             .when(on, |s| {
                 s.shadow(vec![BoxShadow {
                     inset: true,
@@ -796,16 +812,16 @@ impl Launcher {
                 ("Proton isn’t installed", false)
             }
             _ if self.renderer_problem() == Some(Problem::Unknown) => {
-                ("Renderer unconfirmed", false)
+                ("Couldn’t confirm ffxivk", false)
             }
             _ if self.fallback() || self.renderer_problem() == Some(Problem::HandedOff) => {
-                ("DXVK (fallback) draws the game", false)
+                ("The game uses DXVK", false)
             }
             None => ("Looking at your game", false),
             Some(renderer::State::Ready { .. }) => ("ffxivk is ready", true),
-            Some(renderer::State::Unsupported { .. }) => ("DXVK (fallback) draws the game", false),
+            Some(renderer::State::Unsupported { .. }) => ("The game uses DXVK", false),
             Some(renderer::State::Missing) => ("ffxivk isn’t installed", false),
-            Some(renderer::State::Foreign) => ("Another renderer draws the game", false),
+            Some(renderer::State::Foreign) => ("The game uses another renderer", false),
         };
         let without = matches!(self.renderer, Some(renderer::State::Missing)) && !self.fallback();
         let work = self.work.as_ref();
@@ -817,7 +833,7 @@ impl Launcher {
             _ if self.game == Game::Missing => "Choose its folder in the settings".into(),
             (None, _) => String::new(),
             (_, None) => "The game needs it to run on Linux".into(),
-            (_, Some(_)) if without => "DXVK draws the game".into(),
+            (_, Some(_)) if without => "The game uses DXVK".into(),
             (_, Some(proton)) => format!("Running on {}", proton.name),
         };
         let name = format!("{title}. {runs}. Open settings");
@@ -871,12 +887,103 @@ impl Launcher {
     }
 
     /// The second line of a setting that a game that is starting does not take over anymore.
-    fn or_later(&self, text: &'static str) -> &'static str {
+    fn or_later(&self, text: &'static str) -> SharedString {
         if self.work.is_some() {
-            "A change counts from the next start"
+            format!("{text}. Counts from the next start").into()
         } else {
-            text
+            text.into()
         }
+    }
+
+    /// A row with a switch. All of it can be clicked.
+    fn toggle(&mut self, row: Div, about: Toggle, w: &Window, cx: &mut Cx) -> Stateful<Div> {
+        let look = self.look();
+        let Toggle {
+            id,
+            title,
+            text,
+            blocked,
+            help,
+            on,
+            action,
+        } = about;
+        // What the player chose is kept, but this shows what it does now.
+        let on = on && blocked.is_none();
+        let text = blocked.clone().unwrap_or(text);
+        let row = row
+            .id(id)
+            .role(Role::Switch)
+            .aria_label(title)
+            .aria_description(text.clone())
+            .aria_toggled(if on { Toggled::True } else { Toggled::False });
+        let track = self.track(id, on);
+        if blocked.is_some() {
+            return row
+                .child(self.setting(title, text))
+                .children(help)
+                .child(track.opacity(0.5));
+        }
+        let handle = self.handle(id, cx);
+        let ringed = handle.is_focused(w) && w.last_input_was_keyboard();
+        // Not the row itself, because its corners would stand out from the group's.
+        let mark = div()
+            .absolute()
+            .top(r(4.))
+            .right(r(4.))
+            .bottom(r(4.))
+            .left(r(4.))
+            .rounded(r(8.))
+            .group_hover(id, move |s| s.bg(look.wash(0x14)));
+        row.block_mouse_except_scroll()
+            .relative()
+            .group(id)
+            .cursor_pointer()
+            .track_focus(&handle)
+            .on_click(cx.listener(move |this, _, w, cx| this.act(action, w, cx)))
+            .child(mark)
+            .when(ringed, |s| s.child(come_into_view(self)))
+            .child(self.setting(title, text))
+            .child(
+                track
+                    .relative()
+                    .when(ringed, |s| s.child(ring(2., 16., &look))),
+            )
+    }
+
+    /// The same for something that not every ffxivk has, or that needs files of others.
+    fn extra(
+        &mut self,
+        state: Option<Extra>,
+        needs: &str,
+        folder: &'static str,
+        about: Toggle,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let about = Toggle {
+            blocked: obstacle(state, needs).or(about.blocked),
+            help: self
+                .folder_button(state, needs, folder, w, cx)
+                .or(about.help),
+            ..about
+        };
+        self.toggle(setting_row(true, self.look()), about, w, cx)
+    }
+
+    /// Opens the folder that a missing library belongs in.
+    fn folder_button(
+        &mut self,
+        state: Option<Extra>,
+        needs: &str,
+        id: &'static str,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> Option<Stateful<Div>> {
+        let is_missing = state == Some(Extra::NoLibrary);
+        is_missing.then(|| {
+            self.button(id, "Open folder", Action::OpenGameFiles, w, cx)
+                .aria_label(format!("Open folder for {needs}"))
+        })
     }
 
     fn settings_page(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
@@ -889,34 +996,36 @@ impl Launcher {
             w,
             cx,
         );
-        let log = self.button("log", "Open log", Action::OpenLog, w, cx);
         let notice = self.settings_notice.clone().or_else(|| self.save_notice());
         let notice = notice.map(|notice| {
             // Padding, because GPUI does not count a margin here when it scrolls.
             column()
-                .pt(r(6.))
+                .pt(r(10.))
                 .child(self.notice_box(notice, w, cx).mb_0())
         });
-        // The gap to the header stays while scrolling, so the first group needs less of its own.
-        let first = if notice.is_some() { 18. } else { 10. };
-        let compatibility = self.compatibility(w, cx);
-        let graphics = self.graphics(w, cx);
-        let game = self.game_row(w, cx);
-        let appearance = self.appearance(w, cx);
-        let performance = self
-            .has_game_performance
-            .then(|| self.performance_row(w, cx));
-        let dalamud = self.dalamud_row(w, cx);
-        let plugins = self.dalamud().then(|| self.plugins_row(w, cx));
-        let names = self.dalamud().then(|| self.names_row(w, cx));
-        let account = self.account_row(w, cx);
-        let game = column()
-            .child(game)
-            .child(dalamud)
-            .children(plugins)
-            .children(names)
-            .children(performance)
-            .child(account);
+        let tabs = self.tabs(w, cx);
+        let groups = match self.tab {
+            Tab::Graphics => vec![
+                group(Some("Renderer"), self.renderer_group(w, cx), look),
+                group(Some("Image quality"), self.image_group(w, cx), look),
+            ],
+            Tab::Performance => vec![
+                group(None, self.speed_group(w, cx), look),
+                group(Some("In-game overlay"), self.overlay_group(w, cx), look),
+            ],
+            Tab::Plugins => {
+                let mut groups = vec![group(None, self.plugins_group(w, cx), look)];
+                if self.dalamud() {
+                    groups.push(group(Some("For developers"), self.names_row(w, cx), look));
+                }
+                groups
+            }
+            Tab::Game => vec![
+                group(None, self.game_group(w, cx), look),
+                group(Some("Troubleshooting"), self.logs_row(w, cx), look),
+            ],
+            Tab::Appearance => vec![group(None, self.appearance(w, cx), look)],
+        };
         let panel = column()
             .id("settings")
             .role(Role::Group)
@@ -931,49 +1040,415 @@ impl Launcher {
             .bg(look.panel)
             .shadow(vec![shadow(12., 40., 0x0000_0059, w)])
             .child(
-                row()
-                    .flex_none()
-                    .px(r(24.))
-                    .gap(r(10.))
-                    .child(back)
-                    .child(
-                        div()
-                            .id("title")
-                            .role(Role::Heading)
-                            .aria_label("Settings")
-                            .flex_1()
-                            .text_size(r(20.))
-                            .font_weight(BOLD)
-                            .child("Settings"),
-                    )
-                    .child(log),
+                row().flex_none().px(r(24.)).gap(r(10.)).child(back).child(
+                    div()
+                        .id("title")
+                        .role(Role::Heading)
+                        .aria_label("Settings")
+                        .flex_1()
+                        .text_size(r(20.))
+                        .font_weight(BOLD)
+                        .child("Settings"),
+                ),
             )
+            .child(row().flex_none().px(r(24.)).pt(r(12.)).child(tabs))
             .child(
                 column()
                     .id("groups")
+                    .role(Role::TabPanel)
+                    .aria_label(self.tab.name())
                     .flex_1()
                     .min_h_0()
-                    .mt(r(8.))
+                    .mt(r(4.))
                     .px(r(24.))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(notice)
-                    .child(group("Compatibility", first, compatibility, look))
-                    .child(group("Graphics", 18., graphics, look))
-                    .child(group("Game", 18., game, look))
-                    .child(group("Appearance", 18., appearance, look).pb(r(11.))),
+                    .children(groups)
+                    .child(div().flex_none().h(r(16.))),
             )
             .child(scroll_mark(self.scroll.clone(), look));
         div().absolute().size_full().child(panel)
     }
 
-    fn compatibility(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+    fn tabs(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
+        let at = Tab::ALL.iter().position(|tab| *tab == self.tab);
+        let all = Tab::ALL.map(|tab| Segment {
+            name: tab.name(),
+            icon: None,
+            action: Action::PickTab(tab),
+        });
+        let id = ("tabs", "Parts of the settings");
+        self.segments(id, Kind::Tabs, 129.2, all.into(), at.unwrap_or(0), w, cx)
+    }
+
+    // Graphics.
+
+    /// Who draws the game, and the way out if that does not work.
+    fn renderer_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        const DXVK: &str = "The game uses DXVK";
+        let look = self.look();
+        let dir = self.renderer_dir();
+        let checked = self.renderer_checked;
+        let (title, text, good) = match (&self.renderer, self.fallback()) {
+            _ if self.renderer_problem() == Some(Problem::HandedOff) => (
+                DXVK,
+                "ffxivk couldn’t start. Its log says why".into(),
+                false,
+            ),
+            _ if self.renderer_problem() == Some(Problem::Unknown) => (
+                "Couldn’t confirm that ffxivk started",
+                "The game runs, but it may be using DXVK".into(),
+                false,
+            ),
+            (
+                Some(renderer::State::Ready {
+                    game_version,
+                    build,
+                    ..
+                }),
+                false,
+            ) => {
+                let build = build.as_ref().map(|build| format!("Build {build}, game"));
+                let what = build.as_deref().unwrap_or("Game");
+                let text = format!(
+                    "Draws the game. If it can’t start, DXVK takes over. {what} version {game_version}"
+                );
+                ("ffxivk is ready", text, true)
+            }
+            (Some(renderer::State::Ready { game_version, .. }), true) => (
+                DXVK,
+                format!("You chose it below. ffxivk is ready for game version {game_version}"),
+                false,
+            ),
+            (Some(renderer::State::Unsupported { game_version }), _) => (
+                DXVK,
+                if checked {
+                    format!("There is no newer ffxivk in {dir}")
+                } else {
+                    format!("Your ffxivk doesn’t support game version {game_version} yet")
+                },
+                false,
+            ),
+            (Some(renderer::State::Missing), _) => (
+                "ffxivk isn’t installed, so the game uses DXVK",
+                if checked {
+                    format!("Its files are still not in {dir}")
+                } else {
+                    format!("Put its files in {dir}")
+                },
+                false,
+            ),
+            (Some(renderer::State::Foreign), _) => (
+                "The game uses another renderer",
+                "Its files were in the game folder already. Move them away to use ffxivk".into(),
+                false,
+            ),
+            (None, _) if self.game == Game::Missing => (
+                "The game wasn’t found",
+                "Choose its folder under “Game”".into(),
+                false,
+            ),
+            (None, _) => ("Looking at your game", String::new(), false),
+        };
+        let button = match self.renderer {
+            _ if self.renderer_problem() == Some(Problem::HandedOff) => {
+                Some(("renderer-log", "Open ffxivk’s log", Action::OpenRendererLog))
+            }
+            Some(renderer::State::Unsupported { .. } | renderer::State::Missing) => {
+                Some(("check", self.look_again_title(), Action::CheckRenderer))
+            }
+            Some(renderer::State::Foreign) => {
+                Some(("foreign-folder", "Open folder", Action::OpenGameFiles))
+            }
+            None if self.game == Game::Missing => {
+                Some(("to-game", "Go to Game", Action::PickTab(Tab::Game)))
+            }
+            _ => None,
+        };
+        let button = button.map(|(id, name, action)| self.button(id, name, action, w, cx));
+        let state = setting_row(false, look)
+            .child(if good {
+                icon!("ok", look).text_color(look.good)
+            } else {
+                icon!("info", look).text_color(look.wait)
+            })
+            .child(self.setting(title, text))
+            .children(button);
+        let fallback = Toggle {
+            id: "fallback",
+            title: "Use DXVK instead of ffxivk",
+            text: "The standard renderer. Try it if the game looks wrong or won’t start".into(),
+            blocked: None,
+            help: None,
+            on: self.settings.use_fallback,
+            action: Action::ToggleFallback,
+        };
+        let fallback = self.toggle(setting_row(true, look), fallback, w, cx);
+        column().child(state).child(fallback)
+    }
+
+    /// What the ffxivk that draws the game has. None: another one draws it.
+    fn extras(&self) -> Option<Extras> {
+        let is_drawing = !self.fallback() && self.renderer_problem().is_none();
+        match &self.renderer {
+            Some(renderer::State::Ready { extras, .. }) if is_drawing => Some(*extras),
+            _ => None,
+        }
+    }
+
+    fn image_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        let extras = self.extras();
+        let state = extras.map(|extras| extras.fsr);
+        let upscaling = Toggle {
+            id: "fsr",
+            title: "Upscaling and anti-aliasing",
+            text: if self.settings.fsr {
+                "Now choose NVIDIA DLSS in the game’s graphics settings, also with an AMD card"
+            } else {
+                "Smooths edges and can raise the frame rate"
+            }
+            .into(),
+            blocked: None,
+            help: None,
+            on: self.settings.fsr,
+            action: Action::ToggleFsr,
+        };
+        let upscaling = self
+            .extra(state, renderer::UPSCALER, "fsr-folder", upscaling, w, cx)
+            .border_t_0();
+        let can_choose =
+            extras.is_some_and(|extras| extras.fsr == Extra::Ready && extras.upscalers);
+        let shows_choices = self.settings.fsr && can_choose;
+        let upscaler = self.choices.upscaler;
+        let method = shows_choices.then(|| {
+            let text = match upscaler {
+                Upscaler::Fsr4 => "AMD’s newest. Sharper than FSR 3.1, but slower",
+                Upscaler::Fsr3 => "Faster than FSR 4, but less sharp",
+            };
+            let id = ("upscaler", "Method for upscaling");
+            sub_row(look).child(self.setting("Method", text)).child(
+                self.choice(id, upscaler, Action::PickUpscaler, w, cx)
+                    .aria_description(text),
+            )
+        });
+        let preset = shows_choices.then(|| self.presets(w, cx));
+        let reshade = Toggle {
+            id: "reshade",
+            title: "ReShade effects",
+            text: "Adds your own ReShade effects to the scene, but not to the game’s interface"
+                .into(),
+            blocked: None,
+            help: None,
+            on: self.settings.reshade,
+            action: Action::ToggleReshade,
+        };
+        let state = extras.map(|extras| extras.reshade);
+        column()
+            .child(upscaling)
+            .children(method)
+            .children(preset)
+            .child(self.extra(state, renderer::RESHADE, "reshade-folder", reshade, w, cx))
+    }
+
+    /// The presets of FSR, each with a picture of how much it draws.
+    fn presets(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        let chosen = self.choices.preset;
+        let at = Preset::ALL.iter().position(|(one, ..)| *one == chosen);
+        let all = Preset::ALL.iter().map(|(preset, _, name)| {
+            // How much of each side: the least and the most.
+            let (least, most, note) = match preset {
+                Preset::Auto => (0.5, 1., "50–100%"),
+                Preset::Native => (1., 1., "100%"),
+                Preset::Quality => (0.67, 0.67, "67%"),
+                Preset::Balanced => (0.59, 0.59, "59%"),
+                Preset::Performance => (0.5, 0.5, "50%"),
+                Preset::Ultra => (0.33, 0.33, "33%"),
+            };
+            Card {
+                name,
+                note: Some(note),
+                picture: drawn_part(least, most, look).into_any_element(),
+                action: Action::PickPreset(*preset),
+            }
+        });
+        let all = all.collect();
+        let text = match chosen {
+            Preset::Auto => {
+                "How large the game is drawn before FSR enlarges it. The game’s dynamic resolution picks the size"
+            }
+            Preset::Native => {
+                "How large the game is drawn before FSR enlarges it. At 100%, FSR only smooths edges"
+            }
+            _ => {
+                "How large the game is drawn before FSR enlarges it. A smaller size is faster, but less sharp"
+            }
+        };
+        let cards = self
+            .cards(("preset", "FSR preset"), all, at.unwrap_or(0), w, cx)
+            .aria_description(text);
+        sub_row(look)
+            .flex_col()
+            .items_stretch()
+            .gap(r(8.))
+            .pb(r(14.))
+            .child(self.setting("FSR preset", text).flex_none())
+            .child(cards)
+    }
+
+    // Performance.
+
+    fn speed_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        let extras = self.extras();
+        let state = extras.map(|extras| {
+            if extras.has_generator() {
+                Extra::Ready
+            } else {
+                extras.generation
+            }
+        });
+        let has_upscaling = self.settings.fsr;
+        let works = state == Some(Extra::Ready) && has_upscaling;
+        let to_graphics = (state == Some(Extra::Ready) && !has_upscaling).then(|| {
+            let action = Action::PickTab(Tab::Graphics);
+            self.button("to-graphics", "Go to Graphics", action, w, cx)
+        });
+        let generation = Toggle {
+            id: "generation",
+            title: "Frame generation",
+            text:
+                "Adds a frame between every two that the game draws, so that motion looks smoother"
+                    .into(),
+            blocked: (!has_upscaling)
+                .then(|| "Needs “Upscaling and anti-aliasing” under “Graphics”".into()),
+            help: to_graphics,
+            on: self.generation(),
+            action: Action::ToggleGeneration,
+        };
+        let generation = self
+            .extra(
+                state,
+                renderer::GENERATOR,
+                "generation-folder",
+                generation,
+                w,
+                cx,
+            )
+            .border_t_0();
+        // Without Apex being tested, there is nothing to choose.
+        let apex = extras.map(|extras| (extras.generation, extras.apex));
+        let apex = apex.filter(|(_, apex)| *apex != Extra::Untested && works && self.generation());
+        let generator = apex.map(|(amd, apex)| {
+            let chosen = self.choices.generator;
+            let (state, needs, text) = match chosen {
+                Generator::Amd => (
+                    amd,
+                    renderer::GENERATOR.to_owned(),
+                    "Cleaner when the camera turns fast, but costs more",
+                ),
+                Generator::Apex => (
+                    apex,
+                    format!("the folder “{}”", renderer::APEX),
+                    "Lighter on the graphics card, but can smear in fast turns",
+                ),
+            };
+            let id = ("generator", "Method for frame generation");
+            let text = obstacle(Some(state), &needs).unwrap_or(text.into());
+            sub_row(look)
+                .child(self.setting("Method", text.clone()))
+                .children(self.folder_button(Some(state), &needs, "generator-folder", w, cx))
+                .child(
+                    self.choice(id, chosen, Action::PickGenerator, w, cx)
+                        .aria_description(text),
+                )
+        });
+        let anti_lag = Toggle {
+            id: "antilag",
+            title: "AMD Anti-Lag 2",
+            text:
+                "Makes the game react sooner to your input when the graphics card is at its limit"
+                    .into(),
+            blocked: None,
+            help: None,
+            on: self.choices.anti_lag,
+            action: Action::ToggleAntiLag,
+        };
+        let state = extras.map(|extras| match extras.anti_lag {
+            true => Extra::Ready,
+            false => Extra::Untested,
+        });
+        // It needs no files.
+        let anti_lag = self.extra(state, "", "antilag-folder", anti_lag, w, cx);
+        let performance = self.has_game_performance.then(|| {
+            let text = "Runs the computer at full power and keeps it awake while you play";
+            let performance = Toggle {
+                id: "performance",
+                title: "CachyOS performance mode",
+                text: self.or_later(text),
+                blocked: None,
+                help: None,
+                on: self.game_performance(),
+                action: Action::ToggleGamePerformance,
+            };
+            self.toggle(setting_row(true, look), performance, w, cx)
+        });
+        column()
+            .child(generation)
+            .when(works && self.generation(), |s| s.child(frames(look)))
+            .children(generator)
+            .child(anti_lag)
+            .children(performance)
+    }
+
+    /// The overlay of whoever draws the game: ffxivk has its own, and MangoHud is for DXVK.
+    fn overlay_group(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
+        let look = self.look();
+        if self.extras().is_some() || self.renderer.is_none() {
+            let text = match self.asked_key {
+                None => "Shows the frame rate and graphics settings in the game. Turn on upscaling, frame generation and ReShade here before you start".into(),
+                Some(Asked::Waiting) => format!("Esc keeps {}", self.overlay_key),
+                Some(Asked::Refused) => {
+                    "That key can’t be used. Press an F key, or a letter or number with Ctrl or Alt".into()
+                }
+            };
+            let text = SharedString::from(text);
+            let refused = matches!(self.asked_key, Some(Asked::Refused));
+            let can_reset = self.asked_key.is_none() && self.overlay_key != overlay::USUAL;
+            let reset = can_reset.then(|| {
+                self.button("key-reset", "Reset", Action::ResetKey, w, cx)
+                    .aria_label(format!("Reset the overlay key to {}", overlay::USUAL))
+            });
+            return setting_row(false, look)
+                .id("overlay-key")
+                .when(refused, |s| s.role(Role::Alert).aria_label(text.clone()))
+                .child(self.setting("Overlay key", text.clone()))
+                .children(reset)
+                .child(self.key_button(w, cx).aria_description(text));
+        }
+        let blocked = "Not installed on this computer";
+        let mangohud = Toggle {
+            id: "overlay",
+            title: "MangoHud",
+            text: self.or_later("Shows the frame rate and temperatures while you play"),
+            blocked: (!self.mangohud).then(|| blocked.into()),
+            help: None,
+            on: self.settings.overlay,
+            action: Action::ToggleOverlay,
+        };
+        self.toggle(setting_row(false, look), mangohud, w, cx)
+    }
+
+    /// The build of Proton, and the menu with all of them.
+    fn proton_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let look = self.look();
         let chosen = self.proton().map(|proton| proton.name.clone());
         let text = if self.proton_gone() {
-            "The one you chose is gone, so this one is used"
+            "The version you chose isn’t installed anymore, so this one is used".into()
         } else {
-            self.or_later("Runs the Windows game on Linux")
+            self.or_later("Lets the Windows game run on Linux")
         };
         let name = match (&chosen, &self.protons) {
             (Some(name), _) => name.clone(),
@@ -1006,7 +1481,7 @@ impl Launcher {
             .child(div().min_w_0().truncate().child(name))
             .child(icon!("down", look));
         let menu = open.then(|| deferred(self.proton_menu(w, cx)));
-        setting_row(false, look)
+        setting_row(true, look)
             .child(self.setting("Proton version", text))
             .child(div().relative().flex_none().child(pick).children(menu))
     }
@@ -1129,213 +1604,6 @@ impl Launcher {
         div().absolute().top_0().right_0().child(around).child(menu)
     }
 
-    fn graphics(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
-        let look = self.look();
-        let dir = self.renderer_dir();
-        let checked = self.renderer_checked;
-        let (title, text, good) = match (&self.renderer, self.fallback()) {
-            _ if self.renderer_problem() == Some(Problem::HandedOff) => (
-                "DXVK (fallback) draws the game",
-                "ffxivk couldn’t start. See ffxivk.log for details.".into(),
-                false,
-            ),
-            _ if self.renderer_problem() == Some(Problem::Unknown) => (
-                "Renderer unconfirmed",
-                "The launcher couldn’t tell which renderer started.".into(),
-                false,
-            ),
-            (
-                Some(renderer::State::Ready {
-                    game_version,
-                    build,
-                    ..
-                }),
-                false,
-            ) => (
-                "ffxivk draws the game",
-                match build {
-                    Some(build) => format!(
-                        "Build {build}, for game version {game_version}. If it can’t run, DXVK takes over."
-                    ),
-                    None => format!(
-                        "Ready for game version {game_version}. If it can’t run, DXVK takes over."
-                    ),
-                },
-                true,
-            ),
-            (Some(renderer::State::Ready { game_version, .. }), true) => (
-                "DXVK (fallback) draws the game",
-                format!("ffxivk is ready for game version {game_version}, but turned off."),
-                false,
-            ),
-            (Some(renderer::State::Unsupported { game_version }), _) => (
-                "DXVK (fallback) draws the game",
-                if checked {
-                    format!("Nothing newer is in {dir}")
-                } else {
-                    format!("ffxivk can’t draw game version {game_version} yet.")
-                },
-                false,
-            ),
-            (Some(renderer::State::Missing), _) => (
-                "ffxivk isn’t installed, so DXVK draws the game",
-                if checked {
-                    format!("Its files are still not in {dir}")
-                } else {
-                    format!("Its files belong in {dir}")
-                },
-                false,
-            ),
-            (Some(renderer::State::Foreign), _) => (
-                "Another renderer draws the game",
-                "Another renderer’s files are in the game folder. They were left alone.".into(),
-                false,
-            ),
-            (None, _) if self.game == Game::Missing => (
-                "The game wasn’t found",
-                "Choose its folder below.".into(),
-                false,
-            ),
-            (None, _) => ("Looking at your game", String::new(), false),
-        };
-        let state = setting_row(false, look)
-            .child(if good {
-                icon!("ok", look).text_color(look.good)
-            } else {
-                icon!("info", look).text_color(look.wait)
-            })
-            .child(self.setting(title, text))
-            .when(
-                matches!(
-                    self.renderer,
-                    Some(renderer::State::Unsupported { .. } | renderer::State::Missing)
-                ),
-                |s| {
-                    let title = self.look_again_title();
-                    s.child(self.button("check", title, Action::CheckRenderer, w, cx))
-                },
-            );
-        let fallback = setting_row(true, look)
-            .child(self.setting(
-                "Use the fallback (DXVK)",
-                "Only for when something looks wrong or the game won’t start",
-            ))
-            .child(self.switch(
-                "fallback",
-                "Use the fallback",
-                self.settings.use_fallback,
-                Action::ToggleFallback,
-                w,
-                cx,
-            ));
-        let is_drawing = !self.fallback() && self.renderer_problem().is_none();
-        let extras = match &self.renderer {
-            Some(renderer::State::Ready {
-                fsr,
-                generation,
-                reshade,
-                ..
-            }) if is_drawing => Some((*fsr, *generation, *reshade)),
-            _ => None,
-        };
-        // What is missing, or what it does.
-        let extra = |state: Option<Extra>, library: &str, text: &str| match state {
-            Some(Extra::Ready) => text.to_string(),
-            Some(Extra::Untested) => "Not tested with this build of ffxivk, so it stays off".into(),
-            Some(Extra::NoLibrary) => format!("Needs {library} beside the game’s program"),
-            None => "Only works while ffxivk draws the game".into(),
-        };
-        let fsr = extra(
-            extras.map(|(fsr, ..)| fsr),
-            renderer::UPSCALER,
-            "Also choose NVIDIA DLSS in the game’s graphics settings",
-        );
-        let fsr = setting_row(true, look)
-            .child(self.setting("AMD FSR 4", fsr))
-            .child(self.switch(
-                "fsr",
-                "AMD FSR 4",
-                self.settings.fsr,
-                Action::ToggleFsr,
-                w,
-                cx,
-            ));
-        let generation = extra(
-            extras.map(|(_, generation, _)| generation),
-            renderer::GENERATOR,
-            if self.settings.fsr {
-                "Smooths low frame rates on a fast screen. Turn off the game’s frame limit"
-            } else {
-                "Only works together with AMD FSR 4"
-            },
-        );
-        let generation = setting_row(true, look)
-            .child(self.setting("Frame generation", generation))
-            .child(self.switch(
-                "generation",
-                "Frame generation",
-                self.settings.frame_generation,
-                Action::ToggleGeneration,
-                w,
-                cx,
-            ));
-        let reshade = extra(
-            extras.map(|(.., reshade)| reshade),
-            renderer::RESHADE,
-            "Your ReShade effects, on the scene and not on the UI",
-        );
-        let reshade = setting_row(true, look)
-            .child(self.setting("ReShade", reshade))
-            .child(self.switch(
-                "reshade",
-                "ReShade",
-                self.settings.reshade,
-                Action::ToggleReshade,
-                w,
-                cx,
-            ));
-        let key = extra(
-            extras.map(|_| Extra::Ready),
-            "",
-            "Opens ffxivk’s frame rate and switches in the game",
-        );
-        let key = setting_row(true, look)
-            .child(self.setting(
-                "Overlay key",
-                match self.asked_key {
-                    None => key,
-                    Some(Asked::Waiting) => format!("Esc keeps {}", self.overlay_key),
-                    Some(Asked::Refused) => {
-                        "Not that one. Take an F key, or a letter with Ctrl or Alt".into()
-                    }
-                },
-            ))
-            .child(self.key_button(w, cx));
-        let overlay = if self.mangohud {
-            self.or_later("Shows frame rate and temperatures, only while DXVK draws the game")
-        } else {
-            "It isn’t installed"
-        };
-        let overlay = setting_row(true, look)
-            .child(self.setting("MangoHud", overlay))
-            .child(self.switch(
-                "overlay",
-                "MangoHud",
-                self.settings.overlay,
-                Action::ToggleOverlay,
-                w,
-                cx,
-            ));
-        column()
-            .child(state)
-            .child(fallback)
-            .child(fsr)
-            .child(generation)
-            .child(reshade)
-            .child(key)
-            .child(overlay)
-    }
-
     /// Shows the key for ffxivk's overlay. A click has it wait for another one.
     fn key_button(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
         let look = self.look();
@@ -1369,6 +1637,8 @@ impl Launcher {
             let name = format!("Overlay key, {key}. Change");
             self.press("key", name, Action::AskKey, Shape { radius: 8. }, w, cx)
                 .bg(look.wash(0x24))
+                .border_1()
+                .border_color(look.ink_at(0x33))
                 .hover(move |s| s.bg(look.wash(0x38)))
                 .child(key)
         };
@@ -1393,75 +1663,102 @@ impl Launcher {
                 true,
             ),
         };
+        let text = SharedString::from(text);
+        let (whole, spoken) = (text.clone(), text.clone());
         setting_row(false, look)
             .when(missing, |s| {
                 s.child(icon!("info", look).text_color(look.wait))
             })
             .child(
                 column()
+                    .id("folder-text")
                     .flex_1()
                     .min_w_0()
+                    // A long path is cut off.
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip(whole.clone(), look)).into())
                     .child(line("Game folder").font_weight(MEDIUM))
                     .child(soft(text, look).truncate()),
             )
-            .child(self.button("folder", "Change…", Action::ChooseFolder, w, cx))
+            .child(
+                self.button("folder", "Change…", Action::ChooseFolder, w, cx)
+                    .aria_label("Change game folder")
+                    .aria_description(spoken),
+            )
     }
 
-    fn appearance(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
-        let look = self.look();
-        let text = match self.settings.theme {
-            Theme::Light => "Light, with the background’s accent",
-            Theme::Dark => "Dark, with the background’s accent",
-            Theme::Background => "All colors come from the background",
-        };
-        let theme = setting_row(false, look)
-            .child(self.setting("Theme", text))
-            .child(self.themes(w, cx));
-        let text = self.background.note;
-        let text = text.unwrap_or("For Erenville, G’raha Tia and Krile");
-        let animated = setting_row(true, look)
-            .child(self.setting("Animated background", text))
-            .child(self.switch(
-                "still",
-                "Animated background",
-                !self.settings.still_art,
-                Action::ToggleStill,
-                w,
-                cx,
-            ));
-        column().child(theme).child(animated)
+    /// One segment for each value that something can have.
+    fn choice<T: Choice>(
+        &mut self,
+        id: (&'static str, &'static str),
+        chosen: T,
+        action: fn(T) -> Action,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let at = T::ALL.iter().position(|(one, ..)| *one == chosen);
+        let all: Vec<_> = T::ALL
+            .iter()
+            .map(|(one, _, name)| Segment {
+                name,
+                icon: None,
+                action: action(*one),
+            })
+            .collect();
+        self.segments(id, Kind::Values, 92., all, at.unwrap_or(0), w, cx)
     }
 
-    /// Three segments, and a mark that slides to the chosen one.
-    fn themes(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
-        const THEMES: [(Theme, &str); 3] = [
-            (Theme::Light, "Light"),
-            (Theme::Dark, "Dark"),
-            (Theme::Background, "Background"),
-        ];
-        const WIDTH: f32 = 116.;
+    /// Segments of this width, and a mark that slides to the chosen one.
+    #[expect(clippy::too_many_arguments)]
+    fn segments(
+        &mut self,
+        (id, name): (&'static str, &'static str),
+        kind: Kind,
+        width: f32,
+        all: Vec<Segment>,
+        at: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
         let look = self.look();
-        let chosen = self.settings.theme;
-        let at = move || THEMES.iter().position(|(theme, _)| *theme == chosen);
-        let at = at().unwrap_or(0);
-        let handle = self.handle("theme", cx);
+        let handle = self.handle(id, cx);
         let ringed = handle.is_focused(w) && w.last_input_was_keyboard();
+        let actions: Vec<_> = all.iter().map(|segment| segment.action).collect();
+        // A tab is not a value, so it does not look like one.
+        let (list, one, back, ink, edge) = match kind {
+            Kind::Values => (
+                Role::RadioGroup,
+                Role::RadioButton,
+                look.accent,
+                rgb(WHITE),
+                rgba(0xffff_ff70),
+            ),
+            Kind::Tabs => (
+                Role::TabList,
+                Role::Tab,
+                look.wash(0x38),
+                look.ink(),
+                look.ink_at(0x80),
+            ),
+        };
         let mark = div()
             .absolute()
             .top(r(3.))
             .h(r(30.))
-            .w(r(WIDTH))
+            .w(r(width))
             .rounded(r(7.))
-            .bg(look.accent)
+            .bg(back)
+            // The filling alone can be too close to what is around it.
+            .border_1()
+            .border_color(edge)
             .with_spring(
-                "theme-mark",
+                (id, 0_usize),
                 SpringAnimation::new(SPRING).to(at as f32),
-                |mark, at| mark.left(r(3. + WIDTH * at)),
+                move |mark, at| mark.left(r(3. + width * at)),
             );
-        let mut themes = row()
-            .id("theme")
-            .role(Role::RadioGroup)
-            .aria_label("Theme")
+        let mut segments = row()
+            .id(id)
+            .role(list)
+            .aria_label(name)
             .track_focus(&handle)
             .relative()
             .flex_none()
@@ -1470,49 +1767,134 @@ impl Launcher {
             .bg(look.wash(0x1f))
             // One stop for Tab, and the arrows choose, as in every group of radio buttons.
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, cx| {
-                let next = match event.keystroke.key.as_str() {
-                    "left" | "up" => at + THEMES.len() - 1,
-                    "right" | "down" => at + 1,
-                    _ => return,
-                };
-                this.act(Action::PickTheme(THEMES[next % THEMES.len()].0), w, cx);
-                cx.stop_propagation();
+                if let Some(next) = next_of(&event.keystroke.key, at, actions.len()) {
+                    this.act(actions[next], w, cx);
+                    cx.stop_propagation();
+                }
             }))
             .child(mark)
-            .when(ringed, |s| s.child(ring(2., 14., &look)));
-        for (theme, name) in THEMES {
-            let used = theme == chosen;
-            let icon = match theme {
-                Theme::Light => icon!("sun", look),
-                Theme::Dark => icon!("moon", look),
-                Theme::Background => icon!("palette", look),
-            };
-            themes = themes.child(
+            .when(ringed, |s| {
+                s.child(ring(2., 14., &look)).child(come_into_view(self))
+            });
+        let count = all.len();
+        for (index, segment) in all.into_iter().enumerate() {
+            let used = index == at;
+            let action = segment.action;
+            let group = handle.clone();
+            let icon = segment
+                .icon
+                .map(|icon| icon.size(r(16.)).when(used, |s| s.text_color(ink)));
+            segments = segments.child(
                 row()
-                    .id(name)
+                    .id(segment.name)
                     .block_mouse_except_scroll()
-                    .role(Role::RadioButton)
-                    .aria_label(name)
-                    .aria_toggled(if used { Toggled::True } else { Toggled::False })
+                    .role(one)
+                    .aria_label(segment.name)
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(count)
+                    .map(|s| match kind {
+                        Kind::Tabs => s.aria_selected(used),
+                        Kind::Values if used => s.aria_toggled(Toggled::True),
+                        Kind::Values => s.aria_toggled(Toggled::False),
+                    })
                     .when(used, StatefulInteractiveElement::aria_active_descendant)
                     .relative()
-                    .w(r(WIDTH))
+                    .w(r(width))
                     .h(r(30.))
                     .justify_center()
                     .gap(r(6.))
                     .rounded(r(7.))
                     .cursor_pointer()
                     .font_weight(MEDIUM)
-                    .when(used, |s| s.text_color(rgb(WHITE)))
+                    .when(used, |s| s.text_color(ink))
                     .when(!used, |s| s.hover(move |s| s.bg(look.wash(0x1f))))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        this.act(Action::PickTheme(theme), w, cx);
+                        // The arrows go on from here, also if what had the focus goes away now.
+                        w.focus(&group, cx);
+                        this.act(action, w, cx);
                     }))
-                    .child(icon.size(r(16.)).when(used, |s| s.text_color(rgb(WHITE))))
-                    .child(name),
+                    .children(icon)
+                    .child(segment.name),
             );
         }
-        themes
+        segments
+    }
+
+    /// Cards beside each other, one of them chosen.
+    fn cards(
+        &mut self,
+        (id, name): (&'static str, &'static str),
+        all: Vec<Card>,
+        at: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let look = self.look();
+        let handle = self.handle(id, cx);
+        let ringed = handle.is_focused(w) && w.last_input_was_keyboard();
+        let actions: Vec<_> = all.iter().map(|card| card.action).collect();
+        let mut cards = row()
+            .id(id)
+            .role(Role::RadioGroup)
+            .aria_label(name)
+            .track_focus(&handle)
+            .relative()
+            .items_stretch()
+            .gap(r(6.))
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, cx| {
+                if let Some(next) = next_of(&event.keystroke.key, at, actions.len()) {
+                    this.act(actions[next], w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .when(ringed, |s| {
+                s.child(ring(3., 13., &look)).child(come_into_view(self))
+            });
+        let count = all.len();
+        for (index, card) in all.into_iter().enumerate() {
+            let used = index == at;
+            let action = card.action;
+            let group = handle.clone();
+            let line_color = if used { look.ink() } else { look.ink_at(0x33) };
+            cards = cards.child(
+                column()
+                    .id(card.name)
+                    .block_mouse_except_scroll()
+                    .role(Role::RadioButton)
+                    .aria_label(card.name)
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(count)
+                    .when_some(card.note, StatefulInteractiveElement::aria_description)
+                    .aria_toggled(if used { Toggled::True } else { Toggled::False })
+                    .when(used, StatefulInteractiveElement::aria_active_descendant)
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .pt(r(9.))
+                    .pb(r(6.))
+                    .rounded(r(9.))
+                    .border_2()
+                    .border_color(line_color)
+                    .cursor_pointer()
+                    .when(!used, |s| s.hover(move |s| s.bg(look.wash(0x1f))))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        // The arrows go on from here, also if what had the focus goes away now.
+                        w.focus(&group, cx);
+                        this.act(action, w, cx);
+                    }))
+                    .child(card.picture)
+                    .child(
+                        div()
+                            .mt(r(6.))
+                            .text_size(r(13.))
+                            .line_height(r(18.))
+                            .font_weight(MEDIUM)
+                            .child(card.name),
+                    )
+                    .children(card.note.map(|note| soft(note, look).mt_0().pb_0())),
+            );
+        }
+        cards
     }
 
     /// As in the Korean launcher: a round button in the middle of the artwork that opens to all
@@ -1725,94 +2107,193 @@ impl Launcher {
             )
     }
 
-    fn dalamud_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+    // Plugins.
+
+    fn plugins_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let look = self.look();
-        setting_row(true, look)
-            .child(self.setting("Dalamud", self.or_later("Loads your plugins into the game")))
-            .child(self.switch(
-                "dalamud",
-                "Dalamud",
-                self.dalamud(),
-                Action::ToggleDalamud,
-                w,
-                cx,
-            ))
+        let has_plugins = self.dalamud();
+        let dalamud = Toggle {
+            id: "dalamud",
+            title: "Dalamud plugins",
+            text: self.or_later("Starts the game with Dalamud and the plugins you installed in it"),
+            blocked: None,
+            help: None,
+            on: has_plugins,
+            action: Action::ToggleDalamud,
+        };
+        let dalamud = self.toggle(setting_row(false, look), dalamud, w, cx);
+        let wait = has_plugins.then(|| {
+            let wait = Toggle {
+                id: "plugins",
+                title: "Load plugins before the title screen",
+                text: self.or_later("Prevents a black title screen when you have many plugins"),
+                blocked: None,
+                help: None,
+                on: !self.settings.slow_plugins,
+                action: Action::ToggleSlowPlugins,
+            };
+            self.toggle(sub_row(look), wait, w, cx)
+        });
+        column().child(dalamud).children(wait)
     }
 
-    fn plugins_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
-        let look = self.look();
-        setting_row(true, look)
-            .child(self.setting(
-                "Wait for plugins at the start",
-                self.or_later("Keeps the title screen from staying black"),
-            ))
-            .child(self.switch(
-                "plugins",
-                "Wait for plugins at the start",
-                !self.settings.slow_plugins,
-                Action::ToggleSlowPlugins,
-                w,
-                cx,
-            ))
+    fn names_row(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
+        let names = Toggle {
+            id: "names",
+            title: "Plugin names for profiling",
+            text: self.or_later(
+                "Lets a profiler tell plugins apart. Can write hundreds of MB, deleted at the next start",
+            ),
+            blocked: None,
+            help: None,
+            on: self.settings.plugin_names,
+            action: Action::TogglePluginNames,
+        };
+        self.toggle(setting_row(false, self.look()), names, w, cx)
     }
 
-    fn names_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+    // Game.
+
+    fn game_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let look = self.look();
-        setting_row(true, look)
-            .child(self.setting(
-                "Plugin names for profiling",
-                self.or_later("Lets a profiler show how much time each plugin takes"),
-            ))
-            .child(self.switch(
-                "names",
-                "Plugin names for profiling",
-                self.settings.plugin_names,
-                Action::TogglePluginNames,
-                w,
-                cx,
-            ))
+        let steam = Toggle {
+            id: "steam",
+            title: "Log in through Steam",
+            text: self
+                .or_later("Turn this on if you got the game on Steam. Steam has to be running"),
+            blocked: None,
+            help: None,
+            on: self.steam(),
+            action: Action::ToggleSteam,
+        };
+        let steam = self.toggle(setting_row(true, look), steam, w, cx);
+        column()
+            .child(self.game_row(w, cx))
+            .child(self.proton_row(w, cx))
+            .child(steam)
     }
 
-    fn performance_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
-        let look = self.look();
-        setting_row(true, look)
-            .child(self.setting(
-                "CachyOS performance mode",
-                self.or_later("Full speed and no sleep while you play, with game-performance"),
-            ))
-            .child(self.switch(
-                "performance",
-                "CachyOS performance mode",
-                self.game_performance(),
-                Action::ToggleGamePerformance,
-                w,
-                cx,
-            ))
+    /// For finding out what went wrong.
+    fn logs_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        setting_row(false, self.look())
+            .child(self.setting("Logs", "What happened the last time you started the game"))
+            .child(self.button("log", "Launcher log", Action::OpenLog, w, cx))
+            .child(self.button("renderer-log", "ffxivk log", Action::OpenRendererLog, w, cx))
     }
 
-    fn account_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+    // Appearance.
+
+    fn appearance(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let look = self.look();
-        setting_row(true, look)
-            .child(self.setting(
-                "Log in through Steam",
-                self.or_later("For a game bought on Steam. Steam has to be running"),
-            ))
-            .child(self.switch(
-                "steam",
-                "Log in through Steam",
-                self.steam(),
-                Action::ToggleSteam,
-                w,
-                cx,
-            ))
+        let themes = [
+            (Theme::Light, "Light"),
+            (Theme::Dark, "Dark"),
+            (Theme::Background, "Match background"),
+        ];
+        let chosen = self.settings.theme;
+        let at = themes.iter().position(|(theme, _)| *theme == chosen);
+        let all = themes.map(|(theme, name)| Card {
+            name,
+            note: None,
+            picture: self.theme_picture(theme, w).into_any_element(),
+            action: Action::PickTheme(theme),
+        });
+        let text =
+            "The launcher’s colors. The play button and switches always match the background";
+        let cards = self
+            .cards(("theme", "Theme"), all.into(), at.unwrap_or(0), w, cx)
+            .aria_description(text);
+        let theme = setting_row(false, look)
+            .flex_col()
+            .items_stretch()
+            .gap(r(8.))
+            .pb(r(14.))
+            .child(self.setting("Theme", text).flex_none())
+            .child(cards);
+        let about = backdrops::about(self.settings.art);
+        let name = SharedString::from(format!("{}, {}", about.name, about.expansion));
+        let background = setting_row(true, look)
+            .child(self.small_background(96., 54., w))
+            .child(self.setting("Background", name.clone()))
+            .child(
+                self.button("background", "Change…", Action::OpenPicker, w, cx)
+                    .aria_label("Change background")
+                    .aria_description(name),
+            );
+        let can_move = art::is_animated(self.settings.art);
+        let text = "Downloads a video of up to 106 MB the first time";
+        let animated = Toggle {
+            id: "still",
+            title: "Animated background",
+            text: self.background.note.unwrap_or(text).into(),
+            blocked: (!can_move).then(|| "Only for Erenville, G’raha Tia and Krile".into()),
+            help: None,
+            on: !self.settings.still_art,
+            action: Action::ToggleStill,
+        };
+        let animated = self.toggle(setting_row(true, look), animated, w, cx);
+        column().child(theme).child(background).child(animated)
+    }
+
+    /// The background that is chosen, in this size.
+    fn small_background(&self, width: f32, height: f32, w: &Window) -> AnyElement {
+        let art = self.settings.art;
+        match self.background.pictures.small(art) {
+            Some(file) => picture(scaled(file, None, width, height, w), w)
+                .rounded(r(6.))
+                .into_any_element(),
+            None => plain(art)
+                .flex_none()
+                .w(r(width))
+                .h(r(height))
+                .rounded(r(6.))
+                .into_any_element(),
+        }
+    }
+
+    /// The launcher's window in this theme.
+    fn theme_picture(&self, theme: Theme, w: &Window) -> Div {
+        const WIDTH: f32 = 176.;
+        const HEIGHT: f32 = 99.;
+        let look = Look::new(theme, self.settings.art);
+        let bar = |width: f32, color| div().h(r(5.)).w(r(width)).rounded(r(2.)).bg(color);
+        let field = || {
+            div()
+                .h(r(11.))
+                .rounded(r(3.))
+                .bg(look.card)
+                .border_1()
+                .border_color(look.border)
+        };
+        div()
+            .relative()
+            .w(r(WIDTH))
+            .h(r(HEIGHT))
+            .child(self.small_background(WIDTH, HEIGHT, w))
+            .child(
+                column()
+                    .absolute()
+                    .left(r(7.))
+                    .top(r(7.))
+                    .bottom(r(7.))
+                    .w(r(66.))
+                    .p(r(8.))
+                    .gap(r(7.))
+                    .rounded(r(5.))
+                    .bg(look.panel)
+                    .child(bar(30., look.ink()))
+                    .child(field())
+                    .child(field())
+                    .child(div().h(r(12.)).rounded(r(3.)).bg(look.accent)),
+            )
     }
 
     fn controls(&mut self, w: &Window, cx: &mut Cx) -> Div {
         let look = self.look();
         // The same button leads back.
-        let settings = match self.page {
-            Page::Login => Action::OpenSettings,
-            Page::Settings => Action::CloseSettings,
+        let (gear, settings) = match self.page {
+            Page::Login => ("Settings", Action::OpenSettings),
+            Page::Settings => ("Close settings", Action::CloseSettings),
         };
         let mut bar = row()
             .absolute()
@@ -1823,7 +2304,7 @@ impl Launcher {
             .rounded(r(12.))
             .bg(look.panel);
         for (id, name, action, icon) in [
-            ("gear", "Settings", settings, icon!("gear", look)),
+            ("gear", gear, settings, icon!("gear", look)),
             ("minimize", "Minimize", Action::Minimize, icon!("min", look)),
             ("close", "Close", Action::Close, icon!("x", look)),
         ] {
@@ -1848,6 +2329,41 @@ fn backdrop(shown: &Shown) -> Div {
     )
 }
 
+/// What segments are for.
+#[derive(Clone, Copy)]
+enum Kind {
+    Values,
+    Tabs,
+}
+
+/// A setting that is on or off.
+struct Toggle {
+    id: &'static str,
+    title: &'static str,
+    text: SharedString,
+    /// Why it can do nothing now. This is said in place of the text.
+    blocked: Option<SharedString>,
+    /// A button that helps then.
+    help: Option<Stateful<Div>>,
+    on: bool,
+    action: Action,
+}
+
+/// One of a few values to choose from, with a picture of what it does.
+struct Card {
+    name: &'static str,
+    note: Option<&'static str>,
+    picture: AnyElement,
+    action: Action,
+}
+
+/// One of a few values to choose from.
+struct Segment {
+    name: &'static str,
+    icon: Option<Svg>,
+    action: Action,
+}
+
 fn setting_row(line_above: bool, look: Look) -> Div {
     row()
         .min_h(r(61.))
@@ -1864,24 +2380,142 @@ fn setting_row(line_above: bool, look: Look) -> Div {
         })
 }
 
-fn group(title: &'static str, above: f32, content: Div, look: Look) -> Div {
+/// A row that belongs to the switch above it.
+fn sub_row(look: Look) -> Div {
+    setting_row(false, look).pt(r(4.)).pb(r(10.)).pl(r(32.))
+}
+
+/// What something of ffxivk's needs before it works. None: nothing.
+fn obstacle(state: Option<Extra>, needs: &str) -> Option<SharedString> {
+    match state {
+        Some(Extra::Ready) => None,
+        Some(Extra::Untested) => {
+            Some("Stays off, because it wasn’t tested with your ffxivk".into())
+        }
+        Some(Extra::NoLibrary) => Some(format!("Needs {needs} next to ffxiv_dx11.exe").into()),
+        None => Some("Only works with ffxivk".into()),
+    }
+}
+
+/// Where a key leads in a group of `count` choices, of which the one at `at` is chosen.
+fn next_of(key: &str, at: usize, count: usize) -> Option<usize> {
+    match key {
+        "left" | "up" => Some((at + count - 1) % count),
+        "right" | "down" => Some((at + 1) % count),
+        "home" => Some(0),
+        "end" => Some(count - 1),
+        _ => None,
+    }
+}
+
+/// The screen, and the part of it that the game draws: always the same, or between two sizes.
+fn drawn_part(least: f32, most: f32, look: Look) -> Div {
+    let part = |size: f32, opacity: f32| {
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .w(relative(size))
+            .h(relative(size))
+            .bg(look.bar)
+            .opacity(opacity)
+    };
+    div()
+        .relative()
+        .w(r(66.))
+        .h(r(38.))
+        .border_1()
+        .border_color(look.ink_at(0x9e))
+        .when(least < most, |s| s.child(part(most, 0.4)))
+        .child(part(least, 1.))
+}
+
+/// How frame generation works, and when. The added frames are hollow, so that nobody has to tell colours apart.
+fn frames(look: Look) -> Div {
+    let frame = |is_drawn: bool| {
+        let frame = div().flex_none().h(r(16.)).rounded(r(3.));
+        if is_drawn {
+            frame.bg(look.ink_at(0x9e))
+        } else {
+            frame.border_2().border_color(look.bar)
+        }
+    };
+    let strip = (0..9).map(|index| frame(index % 2 == 0).w(r(26.)));
+    let named = |is_drawn, name: &'static str| {
+        row()
+            .gap(r(6.))
+            .child(frame(is_drawn).size(r(12.)))
+            .child(soft(name, look).mt_0().pb_0())
+    };
     column()
+        .pl(r(32.))
+        .pr(r(14.))
+        .pb(r(12.))
+        .gap(r(8.))
         .child(
+            row()
+                .gap(r(16.))
+                .child(row().gap(r(4.)).children(strip))
+                .child(named(true, "Drawn by the game"))
+                .child(named(false, "Added in between")),
+        )
+        .child(
+            column()
+                .child(soft("It does nothing while the game’s own frame limit is on", look))
+                .child(soft(
+                    "It only helps below half your screen’s refresh rate: below 60 FPS on a 120 Hz screen",
+                    look,
+                )),
+        )
+}
+
+fn group(title: Option<&'static str>, content: impl IntoElement, look: Look) -> Div {
+    column()
+        .pt(r(14.))
+        .children(title.map(|title| {
             div()
                 .id(title)
                 .role(Role::Heading)
                 .aria_label(title)
-                .mt(r(above))
                 .mx(r(2.))
                 .mb(r(8.))
                 .line_height(r(20.))
                 .font_weight(DEMIBOLD)
-                .child(title),
-        )
-        .child(content.rounded(r(11.)).bg(look.card))
+                .child(title)
+        }))
+        .child(column().rounded(r(11.)).bg(look.card).child(content))
 }
 
 /// Shows that the settings go on below, and how far.
+/// Goes into the control that has the focus: scrolls it into view when Tab led there.
+fn come_into_view(launcher: &Launcher) -> impl IntoElement + use<> {
+    let (scroll, wanted) = (launcher.scroll.clone(), launcher.reveal.clone());
+    canvas(
+        move |place, w, _| {
+            if !wanted.take() {
+                return;
+            }
+            let (view, edge) = (scroll.bounds(), r(12.).to_pixels(w.rem_size()));
+            let above = view.top() + edge - place.top();
+            let below = place.bottom() + edge - view.bottom();
+            let mut to = scroll.offset();
+            if above > px(0.) {
+                to.y = (to.y + above).min(px(0.));
+            } else if below > px(0.) {
+                to.y -= below;
+            }
+            if to != scroll.offset() {
+                scroll.set_offset(to);
+                // While it draws, the window takes no request to draw again.
+                w.on_next_frame(|w, _| w.refresh());
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 fn scroll_mark(scroll: ScrollHandle, look: Look) -> impl IntoElement {
     canvas(
         |_, _, _| {},

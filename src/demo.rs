@@ -2,9 +2,10 @@
 //! Only the pictures in the cache are real.
 //! `ffxivk-launcher --show signin,Graha`
 use crate::{
-    app::{Asked, Game, Launcher, Page, Progress, Work},
+    app::{Asked, Game, Launcher, Page, Progress, Tab, Work},
+    overlay::{Generator, Preset, Upscaler},
     proton::Proton,
-    renderer::{Extra, State},
+    renderer::{Extra, Extras, State},
     session::{ErrorCode, Step},
     settings::{Art, Theme},
     words::{self, Notice},
@@ -22,10 +23,10 @@ pub fn asked() -> Option<Vec<String>> {
 pub fn show(this: &mut Launcher, states: &[String], cx: &mut Context<Launcher>) {
     const PROTONS: [(&str, &str); 5] = [
         ("Proton-CachyOS 11.0", "Recommended. Tested with ffxivk"),
-        ("GE-Proton11-20", "Installed"),
-        ("DW-Proton 11.0-20", "Installed"),
-        ("Wineland 11.0", "Installed"),
-        ("Proton Experimental", "From Steam"),
+        ("GE-Proton11-20", "Not tested with ffxivk"),
+        ("DW-Proton 11.0-20", "Not tested with ffxivk"),
+        ("Wineland 11.0", "Not tested with ffxivk"),
+        ("Proton Experimental", "From Steam. Not tested with ffxivk"),
     ];
     let home = std::env::home_dir().unwrap_or_default();
     this.game = Game::Found;
@@ -42,9 +43,14 @@ pub fn show(this: &mut Launcher, states: &[String], cx: &mut Context<Launcher>) 
     this.renderer = Some(State::Ready {
         game_version: "2026.11.25".into(),
         build: Some("live6".into()),
-        fsr: Extra::Ready,
-        generation: Extra::Ready,
-        reshade: Extra::Ready,
+        extras: Extras {
+            fsr: Extra::Ready,
+            upscalers: true,
+            generation: Extra::Ready,
+            apex: Extra::Ready,
+            anti_lag: true,
+            reshade: Extra::Ready,
+        },
     });
     for state in states {
         apply(this, state, cx);
@@ -98,20 +104,27 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         "fsr" => this.settings.fsr = true,
         "generation" => this.settings.frame_generation = true,
         "reshade" => this.settings.reshade = true,
+        "fsr3" => this.choices.upscaler = Upscaler::Fsr3,
+        "quality" => this.choices.preset = Preset::Quality,
+        "apex" => this.choices.generator = Generator::Apex,
+        "antilag" => this.choices.anti_lag = true,
         "nodalamud" => this.settings.dalamud = Some(false),
         "nofsr" | "nolibrary" => {
-            if let Some(State::Ready {
-                fsr,
-                generation,
-                reshade,
-                ..
-            }) = &mut this.renderer
-            {
-                let missing = match state {
-                    "nofsr" => Extra::Untested,
-                    _ => Extra::NoLibrary,
+            if let Some(State::Ready { extras, .. }) = &mut this.renderer {
+                let is_tested = state != "nofsr";
+                let missing = if is_tested {
+                    Extra::NoLibrary
+                } else {
+                    Extra::Untested
                 };
-                (*fsr, *generation, *reshade) = (missing, missing, missing);
+                *extras = Extras {
+                    fsr: missing,
+                    upscalers: is_tested,
+                    generation: missing,
+                    apex: missing,
+                    anti_lag: is_tested,
+                    reshade: missing,
+                };
             }
         }
         "missing" => this.renderer = Some(State::Missing),
@@ -123,9 +136,19 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
             this.renderer = None;
         }
         "noproton" => this.protons = Some(Vec::new()),
-        "settings" => this.page = Page::Settings,
+        "settings" | "graphics" | "performance" | "plugins" | "game" | "appearance" => {
+            this.page = Page::Settings;
+            this.tab = match state {
+                "performance" => Tab::Performance,
+                "plugins" => Tab::Plugins,
+                "game" => Tab::Game,
+                "appearance" => Tab::Appearance,
+                _ => Tab::Graphics,
+            };
+        }
         "proton" => {
             this.page = Page::Settings;
+            this.tab = Tab::Game;
             this.menu = Some(0);
         }
         "bottom" => this.scroll.scroll_to_bottom(),

@@ -1,11 +1,16 @@
-//! The key that opens ffxivk's own overlay in the game.
+//! What ffxivk's own overlay can change in the game, too, and the key that opens it.
 //!
 //! It is in `ffxivk.settings`, beside the renderer's log, with a `name=value` in each line. The overlay writes that file too, when
-//! the player changes something in the game. So the key is only kept there, and the other lines stay as they are.
+//! the player changes something in the game. So all of this is only kept there, and only the lines that change are replaced.
 use crate::{renderer, settings};
 use anyhow::{Context as _, Result};
 use gpui::Keystroke;
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+};
 
 /// ffxivk's own choice without the file: `Key::USUAL` in its `choices.rs`.
 pub const USUAL: &str = "Ctrl+F11";
@@ -14,29 +19,194 @@ fn file() -> PathBuf {
     renderer::log_file().with_extension("settings")
 }
 
-fn value(line: &str) -> Option<&str> {
-    line.trim().strip_prefix("key=")
+/// Something with a few values, as ffxivk's `choices.rs` names them.
+pub trait Choice: Copy + PartialEq + 'static {
+    /// Each with its name in the file, and in the launcher.
+    const ALL: &'static [(Self, &'static str, &'static str)];
+
+    fn name(self) -> &'static str {
+        let known = Self::ALL.iter().find(|(value, ..)| *value == self);
+        known.map_or("", |(_, name, _)| name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upscaler {
+    Fsr4,
+    Fsr3,
+}
+
+impl Choice for Upscaler {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::Fsr4, "fsr4", "FSR 4"),
+        (Self::Fsr3, "fsr3", "FSR 3.1"),
+    ];
+}
+
+/// How large the scene is drawn before FSR makes it as large as the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Auto,
+    Native,
+    Quality,
+    Balanced,
+    Performance,
+    Ultra,
+}
+
+impl Choice for Preset {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::Auto, "auto", "Game decides"),
+        (Self::Native, "native", "Native AA"),
+        (Self::Quality, "quality", "Quality"),
+        (Self::Balanced, "balanced", "Balanced"),
+        (Self::Performance, "performance", "Performance"),
+        (Self::Ultra, "ultra", "Ultra Perf."),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Generator {
+    Amd,
+    Apex,
+}
+
+impl Choice for Generator {
+    const ALL: &'static [(Self, &'static str, &'static str)] =
+        &[(Self::Amd, "amd", "AMD"), (Self::Apex, "apex", "Apex")];
+}
+
+impl Choice for bool {
+    const ALL: &'static [(Self, &'static str, &'static str)] =
+        &[(true, "on", "On"), (false, "off", "Off")];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choices {
+    pub upscaler: Upscaler,
+    pub preset: Preset,
+    /// Frames in between. The launcher's own setting has to be on, too.
+    pub generation: bool,
+    pub generator: Generator,
+    pub anti_lag: bool,
+}
+
+/// ffxivk's own choices without the file: `KEPT` in its `choices.rs`.
+impl Default for Choices {
+    fn default() -> Self {
+        Self {
+            upscaler: Upscaler::Fsr4,
+            preset: Preset::Auto,
+            generation: true,
+            generator: Generator::Amd,
+            anti_lag: false,
+        }
+    }
+}
+
+impl Choices {
+    /// Takes back what is different in `now`, except for what is something else again.
+    pub fn without(self, before: Self, now: Self) -> Self {
+        fn one<T: PartialEq>(current: T, before: T, now: T) -> T {
+            if current == now { before } else { current }
+        }
+        Self {
+            upscaler: one(self.upscaler, before.upscaler, now.upscaler),
+            preset: one(self.preset, before.preset, now.preset),
+            generation: one(self.generation, before.generation, now.generation),
+            generator: one(self.generator, before.generator, now.generator),
+            anti_lag: one(self.anti_lag, before.anti_lag, now.anti_lag),
+        }
+    }
+
+    const fn lines() -> [&'static str; 5] {
+        ["upscaler", "preset", "generation", "generator", "antilag"]
+    }
+
+    fn values(self) -> [&'static str; 5] {
+        [
+            self.upscaler.name(),
+            self.preset.name(),
+            self.generation.name(),
+            self.generator.name(),
+            self.anti_lag.name(),
+        ]
+    }
+}
+
+fn value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.trim().strip_prefix(name)?.strip_prefix('=')
 }
 
 /// Reads as ffxivk does: the last line counts, and what it would not understand does not.
+fn last<T>(text: &str, name: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
+    let mut values = text.lines().rev().filter_map(|line| value(line, name));
+    values.find_map(read)
+}
+
 pub fn key() -> String {
     let text = fs::read_to_string(file()).unwrap_or_default();
-    let mut keys = text.lines().rev().filter_map(value);
-    keys.find(|key| is_usable(key)).unwrap_or(USUAL).into()
+    let usable = |key: &str| is_usable(key).then(|| key.to_owned());
+    last(&text, "key", usable).unwrap_or_else(|| USUAL.into())
+}
+
+pub fn choices() -> Choices {
+    fn read<T: Choice>(text: &str, name: &str, usual: T) -> T {
+        let known = |value: &str| {
+            let mut all = T::ALL.iter();
+            all.find(|(_, name, _)| *name == value)
+                .map(|(one, ..)| *one)
+        };
+        last(text, name, known).unwrap_or(usual)
+    }
+    let text = fs::read_to_string(file()).unwrap_or_default();
+    let usual = Choices::default();
+    let [upscaler, preset, generation, generator, anti_lag] = Choices::lines();
+    Choices {
+        upscaler: read(&text, upscaler, usual.upscaler),
+        preset: read(&text, preset, usual.preset),
+        generation: read(&text, generation, usual.generation),
+        generator: read(&text, generator, usual.generator),
+        anti_lag: read(&text, anti_lag, usual.anti_lag),
+    }
 }
 
 pub fn set_key(key: &str) -> Result<()> {
+    write(&[("key", key)])
+}
+
+/// Writes down what is different.
+pub fn change(before: Choices, now: Choices) -> Result<()> {
+    let values = before.values().into_iter().zip(now.values());
+    let lines = Choices::lines().into_iter().zip(values);
+    let new: Vec<_> = lines
+        .filter(|(_, (before, now))| before != now)
+        .map(|(name, (_, now))| (name, now))
+        .collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    write(&new)
+}
+
+/// Replaces these lines, or adds them.
+fn write(new: &[(&str, &str)]) -> Result<()> {
+    // The key and a choice can be saved at the same time.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let path = file();
     let old = match fs::read_to_string(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
         text => text.with_context(|| path.display().to_string())?,
     };
-    let others = old.lines().filter(|line| value(line).is_none());
-    let new: String = others
-        .chain([format!("key={key}").as_str()])
-        .flat_map(|line| [line, "\n"])
+    let is_new = |line: &str| new.iter().any(|(name, _)| value(line, name).is_some());
+    let others = old.lines().filter(|line| !is_new(line)).map(str::to_owned);
+    let new = new.iter().map(|(name, value)| format!("{name}={value}"));
+    let text: String = others
+        .chain(new)
+        .flat_map(|line| [line, "\n".into()])
         .collect();
-    settings::write(&path, new.as_bytes())
+    settings::write(&path, text.as_bytes())
 }
 
 /// The pressed key as ffxivk writes it, for example "Ctrl+Shift+F5". None if it cannot be the one.

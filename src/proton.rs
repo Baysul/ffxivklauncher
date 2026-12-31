@@ -12,7 +12,7 @@ use std::{
 pub struct Proton {
     /// "Proton-CachyOS 11.0", "GE-Proton11-20"
     pub name: String,
-    /// "Recommended. Tested with ffxivk", "Installed", "From Steam"
+    /// "Recommended. Tested with ffxivk", or that it was not, and whether it is from Steam.
     pub note: &'static str,
     pub dir: PathBuf,
 }
@@ -120,7 +120,11 @@ fn build(dir: PathBuf, steam: bool) -> Build {
         steam_runtime: version.ends_with("-slr"),
         proton: Proton {
             name,
-            note: if steam { "From Steam" } else { "Installed" },
+            note: if steam {
+                "From Steam. Not tested with ffxivk"
+            } else {
+                "Not tested with ffxivk"
+            },
             dir,
         },
     }

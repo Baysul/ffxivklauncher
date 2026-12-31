@@ -41,11 +41,11 @@ Without it, the launcher works too, and DXVK draws the game.
 
 Do the same for an update: the launcher uses it from the next start of the game. If the folder is one of ffxivk's test packages, it is only accepted if all its tests passed. `scripts/stage-renderer.sh --back` returns to the renderer before it.
 
-For AMD FSR 4, turn it on in the launcher's settings, then choose NVIDIA DLSS in the game's graphics settings: the game takes one for the other. It needs a build that was tested with FSR, and AMD's `amd_fidelityfx_upscaler_vk.dll` beside `ffxiv_dx11.exe`, which is not included.
+For AMD FSR, turn on "Upscaling and anti-aliasing" in the launcher's settings, under "Graphics", then choose NVIDIA DLSS in the game's graphics settings: the game takes one for the other. It needs a build that was tested with FSR, and AMD's `amd_fidelityfx_upscaler_vk.dll` beside `ffxiv_dx11.exe`, which is not included. You can choose between FSR 4 and FSR 3.1, and how large the game draws before FSR makes it as large as the window. All of this can also be changed in the game, in the overlay (Ctrl+F11).
 
-Frame generation and ReShade have their own switches there. Frame generation needs FSR 4 and AMD's `amd_fidelityfx_framegeneration_vk.dll`, and ReShade needs your `ReShade64.dll`, both in the same folder.
+ReShade has its own switch there, and frame generation has one under "Performance". Frame generation needs upscaling and AMD's `amd_fidelityfx_framegeneration_vk.dll`, and ReShade needs your `ReShade64.dll`, both in the same folder. Instead of AMD's, you can use [Apex](https://github.com/apex-compute/ANR): put its folder `Apex Neural Rendering FG` there, too. AMD Anti-Lag 2 needs nothing but a driver that has it.
 
-Press Ctrl+F11 in the game to show the frame rate and to switch these on or off while you play. What is off in the launcher when the game starts cannot be switched on later. You can choose another key with "Overlay key" in the launcher's settings.
+Press Ctrl+F11 in the game to show the frame rate and to switch these on or off while you play. What is off in the launcher when the game starts cannot be switched on later. You can choose another key with "Overlay key" in the launcher's settings, under "Performance".
 
 ## Your password
 
@@ -71,7 +71,7 @@ The login itself is done by [XIVLauncher](https://github.com/goatcorp/FFXIVQuick
 
 ## Remove it
 
-1. Delete `d3d11.dll` and `ffxivk_dxbc.dll` from the `game` folder inside the game folder, if the launcher put them there. The game then uses DXVK again. Playing once with "Use the fallback" does the same.
+1. Delete `d3d11.dll` and `ffxivk_dxbc.dll` from the `game` folder inside the game folder, if the launcher put them there. The game then uses DXVK again. Playing once with "Use DXVK instead of ffxivk" does the same.
 2. Delete the entry "Final Fantasy XIV password" in your password wallet.
 3. Delete the rest:
 
@@ -90,7 +90,7 @@ If you didn’t choose DXVK and ffxivk can’t run, the launcher sends a desktop
 
 If ffxivk switched to DXVK during startup, see `~/.local/share/ffxivk-launcher/ffxivk.log` for the reason. If the launcher can’t confirm which renderer started within a minute, it says so.
 
-"Open log" in the settings shows what happened. Passwords and the session are left out of it. If the game looks wrong or doesn't start, turn on "Use the fallback (DXVK)" in the settings.
+"Launcher log" in the settings, under "Game", shows what happened. Passwords and the session are left out of it. If the game looks wrong or doesn't start, turn on "Use DXVK instead of ffxivk" in the settings.
 
 ## License
 

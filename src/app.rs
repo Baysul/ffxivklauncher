@@ -3,7 +3,9 @@ use crate::{
     art::{self, Shown},
     backdrops::{BACKDROPS, COLUMNS},
     look::Look,
-    motion, notification, overlay, plugins, profiling,
+    motion, notification,
+    overlay::{self, Choices, Generator, Preset, Upscaler},
+    plugins, profiling,
     proton::{self, Proton},
     renderer, secrets,
     session::{self, Event, Secret, Session},
@@ -20,8 +22,10 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -63,6 +67,9 @@ pub enum Action {
     /// Back to the remembered account.
     KnownAccount,
     OpenSettings,
+    /// The same, at one of their parts.
+    ShowSettings(Tab),
+    PickTab(Tab),
     CloseSettings,
     OpenMenu,
     CloseMenu,
@@ -73,9 +80,14 @@ pub enum Action {
     /// The next key is the new one for ffxivk's overlay.
     AskKey,
     KeepKey,
+    ResetKey,
     ToggleGamePerformance,
     ToggleFsr,
     ToggleGeneration,
+    PickUpscaler(Upscaler),
+    PickPreset(Preset),
+    PickGenerator(Generator),
+    ToggleAntiLag,
     ToggleReshade,
     ToggleDalamud,
     ToggleSlowPlugins,
@@ -87,6 +99,8 @@ pub enum Action {
     OpenPicker,
     ClosePicker,
     ChooseFolder,
+    /// The folder with the game's program, for the libraries that the player has to add.
+    OpenGameFiles,
     CheckRenderer,
     SaveAgain,
     OpenLog,
@@ -103,6 +117,37 @@ pub enum Action {
 pub enum Page {
     Login,
     Settings,
+}
+
+/// The parts of the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Graphics,
+    Performance,
+    Plugins,
+    Game,
+    Appearance,
+}
+
+impl Tab {
+    pub const ALL: [Self; 5] = [
+        Self::Graphics,
+        Self::Performance,
+        Self::Plugins,
+        Self::Game,
+        Self::Appearance,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Graphics => "Graphics",
+            Self::Performance => "Performance",
+            Self::Plugins => "Plugins",
+            Self::Game => "Game",
+            Self::Appearance => "Appearance",
+        }
+    }
 }
 
 /// What is known about the game folder.
@@ -182,6 +227,8 @@ pub struct Picker {
     pub open: Option<Instant>,
     /// The background under the pointer or the keyboard's mark. It is shown larger.
     pub at: Option<usize>,
+    /// The button that opened it with the keyboard, which gets the focus back.
+    from: Option<FocusHandle>,
     closing: Option<Task<()>>,
 }
 
@@ -191,6 +238,8 @@ pub struct Launcher {
     handles: HashMap<&'static str, FocusHandle>,
     pub drag_start: Option<gpui::Point<gpui::Pixels>>,
     pub scroll: ScrollHandle,
+    /// Tab moved the focus, and what has it now still has to come into view.
+    pub reveal: Rc<Cell<bool>>,
     pub menu_scroll: ScrollHandle,
     window: Option<AnyWindowHandle>,
 
@@ -210,11 +259,19 @@ pub struct Launcher {
     /// Opens ffxivk's own overlay, see `overlay`.
     pub overlay_key: String,
     pub asked_key: Option<Asked>,
+    /// What the overlay can change, too. The second is what the file has.
+    pub choices: Choices,
+    written_choices: Choices,
+    is_writing_choices: bool,
+    /// Counts whenever these or the key change here or in the file. What was read before that is old.
+    choices_turn: usize,
     /// CachyOS has it. Its switch is only shown there.
     pub has_game_performance: bool,
     pub login_closed: bool,
 
     pub page: Page,
+    /// The part of the settings that is shown.
+    pub tab: Tab,
     /// The marked line of the Proton menu while it is open.
     pub menu: Option<usize>,
     pub id: Entity<TextInput>,
@@ -272,6 +329,7 @@ struct Found {
     mangohud: bool,
     game_performance: bool,
     overlay_key: String,
+    choices: Choices,
 }
 
 fn look(settings: &Settings) -> Found {
@@ -284,6 +342,7 @@ fn look(settings: &Settings) -> Found {
         mangohud: is_installed("mangohud"),
         game_performance: is_installed("game-performance"),
         overlay_key: overlay::key(),
+        choices: overlay::choices(),
         defaults,
     }
 }
@@ -325,6 +384,7 @@ impl Launcher {
             handles: HashMap::new(),
             drag_start: None,
             scroll: ScrollHandle::default(),
+            reveal: Rc::default(),
             menu_scroll: ScrollHandle::default(),
             window: None,
             settings: Settings::default(),
@@ -337,10 +397,15 @@ impl Launcher {
             renderer_looking: false,
             mangohud: true,
             overlay_key: overlay::USUAL.into(),
+            choices: Choices::default(),
+            written_choices: Choices::default(),
+            is_writing_choices: false,
+            choices_turn: 0,
             asked_key: None,
             has_game_performance: true,
             login_closed: false,
             page: Page::Login,
+            tab: Tab::default(),
             menu: None,
             id,
             password,
@@ -479,7 +544,7 @@ impl Launcher {
                 )
             };
             return Some(
-                Notice::new("Using the fallback for now", text)
+                Notice::new("Using DXVK for now", text)
                     .link(self.look_again_title(), Action::CheckRenderer),
             );
         }
@@ -562,18 +627,8 @@ impl Launcher {
         } else {
             window.focus_next(cx);
         }
-        // The settings are a little longer than the window.
-        if self.page == Page::Settings {
-            let focused = |id| self.handles.get(id).is_some_and(|h| h.is_focused(window));
-            if ["steam", "still", "theme", "folder"]
-                .into_iter()
-                .any(focused)
-            {
-                self.scroll.scroll_to_bottom();
-            } else {
-                self.scroll.set_offset(gpui::Point::default());
-            }
-        }
+        // Some parts of the settings can be a little longer than the window.
+        self.reveal.set(self.page == Page::Settings);
         cx.notify();
     }
 
@@ -639,14 +694,20 @@ impl Launcher {
             self.asked_key = Some(Asked::Refused);
             return;
         };
+        self.keep_key(key, cx);
+    }
+
+    fn keep_key(&mut self, key: String, cx: &mut Context<Self>) {
         self.asked_key = None;
         self.overlay_key.clone_from(&key);
+        self.choices_turn += 1;
         if self.demo {
             return;
         }
         cx.spawn(async move |this, cx| {
             let saved = aside(move || (overlay::set_key(&key), overlay::key())).await;
             let _ = this.update(cx, |this, cx| {
+                this.choices_turn += 1;
                 let error = match saved {
                     Ok((result, key)) => {
                         this.overlay_key = key;
@@ -754,8 +815,27 @@ impl Launcher {
                 self.notice = None;
                 self.focus_first(window, cx);
             }
+            Action::ShowSettings(tab) => {
+                self.tab = tab;
+                self.act(Action::OpenSettings, window, cx);
+            }
+            Action::PickTab(tab) => {
+                self.tab = tab;
+                // What had the focus can be gone now.
+                let tabs = self.handle("tabs", cx);
+                window.focus(&tabs, cx);
+                self.menu = None;
+                self.asked_key = None;
+                self.settings_notice = None;
+                self.scroll.set_offset(gpui::Point::default());
+            }
             Action::OpenSettings => {
                 self.page = Page::Settings;
+                // Nothing else matters before these two are there.
+                let has_proton = self.protons.as_ref().is_none_or(|all| !all.is_empty());
+                if self.game == Game::Missing || !has_proton {
+                    self.tab = Tab::Game;
+                }
                 self.settings_notice = None;
                 self.scroll.set_offset(gpui::Point::default());
                 self.look_again(false, cx);
@@ -810,6 +890,12 @@ impl Launcher {
                 window.focus(&button, cx);
             }
             Action::KeepKey => self.asked_key = None,
+            Action::ResetKey => {
+                self.keep_key(overlay::USUAL.into(), cx);
+                // The button is gone now.
+                let button = self.handle("key", cx);
+                window.focus(&button, cx);
+            }
             Action::ToggleGamePerformance => {
                 let on = !self.game_performance();
                 self.flip("performance");
@@ -820,10 +906,26 @@ impl Launcher {
                 self.change(cx, |settings| settings.fsr = !settings.fsr);
             }
             Action::ToggleGeneration => {
+                let on = !self.generation();
                 self.flip("generation");
-                self.change(cx, |settings| {
-                    settings.frame_generation = !settings.frame_generation;
-                });
+                self.change(cx, |settings| settings.frame_generation = on);
+                // The player can have turned it off in the game.
+                if on {
+                    self.choose(cx, |choices| choices.generation = true);
+                }
+            }
+            Action::PickUpscaler(upscaler) => {
+                self.choose(cx, |choices| choices.upscaler = upscaler);
+            }
+            Action::PickPreset(preset) => {
+                self.choose(cx, |choices| choices.preset = preset);
+            }
+            Action::PickGenerator(generator) => {
+                self.choose(cx, |choices| choices.generator = generator);
+            }
+            Action::ToggleAntiLag => {
+                self.flip("antilag");
+                self.choose(cx, |choices| choices.anti_lag = !choices.anti_lag);
             }
             Action::ToggleReshade => {
                 self.flip("reshade");
@@ -868,18 +970,25 @@ impl Launcher {
                 self.picker.open.get_or_insert_with(Instant::now);
                 if window.last_input_was_keyboard() {
                     self.picker.at = Some(self.settings.art as usize);
+                    self.picker.from = window.focused(cx);
                     let list = self.handle("backgrounds", cx);
                     window.focus(&list, cx);
                 }
             }
             Action::ClosePicker => {
                 if self.picker_has_keys(window) {
-                    let button = self.handle("picker", cx);
+                    let from = self.picker.from.take();
+                    let button = from.unwrap_or_else(|| self.handle("picker", cx));
                     window.focus(&button, cx);
                 }
                 self.picker = Picker::default();
             }
             Action::ChooseFolder => self.choose_folder(cx),
+            Action::OpenGameFiles => {
+                if let Some(dir) = self.game_dir.as_ref().filter(|_| !self.demo) {
+                    cx.open_with_system(&dir.join("game"));
+                }
+            }
             Action::CheckRenderer => self.look_at_renderer(true, cx),
             Action::SaveAgain => self.save(cx),
             Action::OpenLog => self.open_log(session::log_file(), cx),
@@ -951,6 +1060,49 @@ impl Launcher {
         edit(&mut self.settings);
         self.save(cx);
         cx.notify();
+    }
+
+    /// Whether the player wants frames in between, here and in the game.
+    pub fn generation(&self) -> bool {
+        self.settings.frame_generation && self.choices.generation
+    }
+
+    /// Changes something that the overlay in the game can change, too.
+    fn choose(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Choices)) {
+        edit(&mut self.choices);
+        self.choices_turn += 1;
+        cx.notify();
+        if self.is_writing_choices || self.demo {
+            return;
+        }
+        self.is_writing_choices = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let state = this.read_with(cx, |this, _| (this.written_choices, this.choices));
+                let Ok((before, now)) = state else { return };
+                let result = aside(move || overlay::change(before, now)).await.flatten();
+                let done = this.update(cx, |this, cx| {
+                    this.choices_turn += 1;
+                    match result {
+                        Ok(()) => this.written_choices = now,
+                        Err(error) => {
+                            // What the player changed meanwhile stays, and is saved next.
+                            this.choices = this.choices.without(before, now);
+                            let title = "This setting couldn’t be saved";
+                            this.tell(Notice::new(title, reason(&error)), cx);
+                            cx.notify();
+                        }
+                    }
+                    let done = this.choices == this.written_choices;
+                    this.is_writing_choices = !done;
+                    done
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// One save at a time, and another one if something changed meanwhile.
@@ -1035,6 +1187,7 @@ impl Launcher {
             return;
         }
         let settings = self.settings.clone();
+        let turn = self.choices_turn;
         cx.spawn(async move |this, cx| {
             let Ok(found) = aside(move || look(&settings)).await else {
                 return;
@@ -1045,7 +1198,10 @@ impl Launcher {
                 this.game_dir = found.game_dir;
                 this.protons = Some(found.protons);
                 this.mangohud = found.mangohud;
-                this.overlay_key = found.overlay_key;
+                if this.choices_turn == turn && !this.is_writing_choices {
+                    this.overlay_key = found.overlay_key;
+                    (this.choices, this.written_choices) = (found.choices, found.choices);
+                }
                 this.has_game_performance = found.game_performance;
                 this.game = if found.is_game {
                     Game::Found
@@ -1065,11 +1221,18 @@ impl Launcher {
                         this.focus_later(cx);
                     }
                 }
-                if this.game == Game::Found && (renderer || moved || this.renderer.is_none()) {
+                // The player can have added a file that was missing.
+                let is_waiting = matches!(
+                    &this.renderer,
+                    Some(renderer::State::Ready { extras, .. }) if extras.lack_library()
+                );
+                let is_new = renderer || moved || this.renderer.is_none();
+                let is_found = this.game == Game::Found;
+                if is_found && (is_new || is_waiting) {
                     this.look_at_renderer(false, cx);
-                    this.look_at_login(cx);
-                } else if this.login_closed {
-                    // It may be open again.
+                }
+                // If it was closed, it may be open again.
+                if is_found && is_new || this.login_closed {
                     this.look_at_login(cx);
                 }
                 cx.notify();

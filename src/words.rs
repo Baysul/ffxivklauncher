@@ -1,6 +1,6 @@
 //! The texts for what can go wrong, and for the steps between the main button and the game.
 //! On the sign-in form there is room for three lines of about 40 letters.
-use crate::app::Action;
+use crate::app::{Action, Tab};
 use crate::renderer::Problem;
 use crate::session::{ErrorCode, Step};
 use gpui::SharedString;
@@ -111,7 +111,7 @@ pub fn error(code: ErrorCode, otp_given: bool, steam: bool, by_ffxivk: bool) -> 
             "This ID isn’t linked to Steam",
             "Link it once in the official launcher. If your game isn’t from Steam, turn off Steam.",
         )
-        .link("Open settings", Action::OpenSettings),
+        .link("Open settings", Action::ShowSettings(Tab::Game)),
         ErrorCode::GameOpen => Notice::new(
             "The game’s files are in use",
             "Close the game and other launchers for it first, then try again.",
@@ -140,7 +140,7 @@ pub fn error(code: ErrorCode, otp_given: bool, steam: bool, by_ffxivk: bool) -> 
             "This Proton can’t be used",
             "It is gone or incomplete. Choose another version in the settings.",
         )
-        .link("Open settings", Action::OpenSettings),
+        .link("Open settings", Action::ShowSettings(Tab::Game)),
         ErrorCode::StartFailed => {
             let notice = Notice::new(
                 "The game didn’t start",
