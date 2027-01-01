@@ -2,8 +2,9 @@
 //! Only the pictures in the cache are real.
 //! `ffxivk-launcher --show signin,Graha`
 use crate::{
-    app::{Asked, Game, Launcher, Page, Progress, Tab, Work},
-    overlay::{Generator, Preset, Upscaler},
+    app::{Asked, Game, Launcher, List, Page, Progress, Tab, Work},
+    methods::{Method, Upscaler},
+    overlay::{Generator, Preset},
     proton::Proton,
     renderer::{Extra, Extras, State},
     session::{ErrorCode, Step},
@@ -46,6 +47,7 @@ pub fn show(this: &mut Launcher, states: &[String], cx: &mut Context<Launcher>) 
         extras: Extras {
             fsr: Extra::Ready,
             upscalers: true,
+            techniques: true,
             generation: Extra::Ready,
             apex: Extra::Ready,
             anti_lag: true,
@@ -105,6 +107,24 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         "generation" => this.settings.frame_generation = true,
         "reshade" => this.settings.reshade = true,
         "fsr3" => this.choices.upscaler = Upscaler::Fsr3,
+        "temporal" => this.choices.upscaler = Upscaler::Own("ffxivk".into()),
+        "goneaa" => this.choices.upscaler = Upscaler::Own("gone".into()),
+        "files" => this.methods.extend(
+            [
+                ("Temporal AA v1", "The first version of Temporal AA. Thin things, such as glasses and strings, flicker"),
+                ("My own", "From the file my-own.aa, which doesn’t describe it"),
+            ]
+            .map(|(name, text)| Method {
+                upscaler: Upscaler::Own(name.into()),
+                name: name.into(),
+                text: text.into(),
+            }),
+        ),
+        "methods" => {
+            this.page = Page::Settings;
+            this.tab = Tab::Graphics;
+            this.menu = Some((List::Methods, 0));
+        }
         "quality" => this.choices.preset = Preset::Quality,
         "apex" => this.choices.generator = Generator::Apex,
         "antilag" => this.choices.anti_lag = true,
@@ -120,6 +140,7 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
                 *extras = Extras {
                     fsr: missing,
                     upscalers: is_tested,
+                    techniques: is_tested,
                     generation: missing,
                     apex: missing,
                     anti_lag: is_tested,
@@ -149,7 +170,7 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         "proton" => {
             this.page = Page::Settings;
             this.tab = Tab::Game;
-            this.menu = Some(0);
+            this.menu = Some((List::Protons, 0));
         }
         "bottom" => this.scroll.scroll_to_bottom(),
         "note" => this.background.note = Some("The animation couldn’t be downloaded"),

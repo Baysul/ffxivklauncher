@@ -2,7 +2,7 @@
 //!
 //! It is in `ffxivk.settings`, beside the renderer's log, with a `name=value` in each line. The overlay writes that file too, when
 //! the player changes something in the game. So all of this is only kept there, and only the lines that change are replaced.
-use crate::{renderer, settings};
+use crate::{methods::Upscaler, renderer, settings};
 use anyhow::{Context as _, Result};
 use gpui::Keystroke;
 use std::{
@@ -28,19 +28,6 @@ pub trait Choice: Copy + PartialEq + 'static {
         let known = Self::ALL.iter().find(|(value, ..)| *value == self);
         known.map_or("", |(_, name, _)| name)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Upscaler {
-    Fsr4,
-    Fsr3,
-}
-
-impl Choice for Upscaler {
-    const ALL: &'static [(Self, &'static str, &'static str)] = &[
-        (Self::Fsr4, "fsr4", "FSR 4"),
-        (Self::Fsr3, "fsr3", "FSR 3.1"),
-    ];
 }
 
 /// How large the scene is drawn before FSR makes it as large as the window.
@@ -81,7 +68,7 @@ impl Choice for bool {
         &[(true, "on", "On"), (false, "off", "Off")];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choices {
     pub upscaler: Upscaler,
     pub preset: Preset,
@@ -123,13 +110,13 @@ impl Choices {
         ["upscaler", "preset", "generation", "generator", "antilag"]
     }
 
-    fn values(self) -> [&'static str; 5] {
+    fn values(&self) -> [String; 5] {
         [
             self.upscaler.name(),
-            self.preset.name(),
-            self.generation.name(),
-            self.generator.name(),
-            self.anti_lag.name(),
+            self.preset.name().into(),
+            self.generation.name().into(),
+            self.generator.name().into(),
+            self.anti_lag.name().into(),
         ]
     }
 }
@@ -163,7 +150,7 @@ pub fn choices() -> Choices {
     let usual = Choices::default();
     let [upscaler, preset, generation, generator, anti_lag] = Choices::lines();
     Choices {
-        upscaler: read(&text, upscaler, usual.upscaler),
+        upscaler: last(&text, upscaler, Upscaler::read).unwrap_or(usual.upscaler),
         preset: read(&text, preset, usual.preset),
         generation: read(&text, generation, usual.generation),
         generator: read(&text, generator, usual.generator),
@@ -172,11 +159,11 @@ pub fn choices() -> Choices {
 }
 
 pub fn set_key(key: &str) -> Result<()> {
-    write(&[("key", key)])
+    write(&[("key", key.into())])
 }
 
 /// Writes down what is different.
-pub fn change(before: Choices, now: Choices) -> Result<()> {
+pub fn change(before: &Choices, now: &Choices) -> Result<()> {
     let values = before.values().into_iter().zip(now.values());
     let lines = Choices::lines().into_iter().zip(values);
     let new: Vec<_> = lines
@@ -190,7 +177,7 @@ pub fn change(before: Choices, now: Choices) -> Result<()> {
 }
 
 /// Replaces these lines, or adds them.
-fn write(new: &[(&str, &str)]) -> Result<()> {
+fn write(new: &[(&str, String)]) -> Result<()> {
     // The key and a choice can be saved at the same time.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);

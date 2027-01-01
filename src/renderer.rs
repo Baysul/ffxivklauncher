@@ -56,6 +56,8 @@ pub struct Extras {
     pub fsr: Extra,
     /// The player can choose an upscaler, among them one that needs no library, and a preset.
     pub upscalers: bool,
+    /// Antialiasing techniques are among them: one that is built in, and those in files.
+    pub techniques: bool,
     pub generation: Extra,
     pub apex: Extra,
     pub anti_lag: bool,
@@ -132,6 +134,8 @@ struct Version {
     #[serde(default)]
     upscalers: bool,
     #[serde(default)]
+    techniques: bool,
+    #[serde(default)]
     generation: bool,
     #[serde(default)]
     apex: bool,
@@ -188,6 +192,7 @@ fn compatibility(renderer_dir: &Path, game: &Path, source: Option<&Pair>) -> Sta
                 fsr: look(|version| version.fsr, UPSCALER),
                 // FSR is among them, so it has to be tested, too.
                 upscalers: is(|version| version.fsr && version.upscalers),
+                techniques: is(|version| version.fsr && version.upscalers && version.techniques),
                 generation: look(|version| version.generation, GENERATOR),
                 // AMD's is what there is if Apex fails.
                 apex: Extra::look_for_apex(is(|version| version.generation && version.apex), game),

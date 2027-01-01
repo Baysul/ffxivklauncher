@@ -1,13 +1,15 @@
 //! The layout. `r(16.)` is 16 px in a window of 1280×720, and everything grows with the window.
 use crate::{
     app::{
-        Action, Asked, Escape, FADE, Game, Launcher, Page, Progress, Tab, TabNext, TabPrevious,
-        Work,
+        Action, Asked, Escape, FADE, Game, Launcher, List, Page, Progress, Tab, TabNext,
+        TabPrevious, Work,
     },
     art::{self, Shown},
     backdrops::{self, BACKDROPS, COLUMNS},
     look::{Look, WHITE},
-    overlay::{self, Choice, Generator, Preset, Upscaler},
+    methods::Method,
+    overlay::{self, Choice, Generator, Preset},
+    proton::Proton,
     renderer::{self, Extra, Extras, Problem},
     settings::{Art, Theme},
     words::{self, Notice},
@@ -1189,7 +1191,7 @@ impl Launcher {
     }
 
     /// What the ffxivk that draws the game has. None: another one draws it.
-    fn extras(&self) -> Option<Extras> {
+    pub fn extras(&self) -> Option<Extras> {
         let is_drawing = !self.fallback() && self.renderer_problem().is_none();
         match &self.renderer {
             Some(renderer::State::Ready { extras, .. }) if is_drawing => Some(*extras),
@@ -1198,7 +1200,6 @@ impl Launcher {
     }
 
     fn image_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
-        let look = self.look();
         let extras = self.extras();
         let state = extras.map(|extras| extras.fsr);
         let upscaling = Toggle {
@@ -1221,19 +1222,10 @@ impl Launcher {
         let can_choose =
             extras.is_some_and(|extras| extras.fsr == Extra::Ready && extras.upscalers);
         let shows_choices = self.settings.fsr && can_choose;
-        let upscaler = self.choices.upscaler;
-        let method = shows_choices.then(|| {
-            let text = match upscaler {
-                Upscaler::Fsr4 => "AMD’s newest. Sharper than FSR 3.1, but slower",
-                Upscaler::Fsr3 => "Faster than FSR 4, but less sharp",
-            };
-            let id = ("upscaler", "Method for upscaling");
-            sub_row(look).child(self.setting("Method", text)).child(
-                self.choice(id, upscaler, Action::PickUpscaler, w, cx)
-                    .aria_description(text),
-            )
-        });
-        let preset = shows_choices.then(|| self.presets(w, cx));
+        let method = shows_choices.then(|| self.method_row(w, cx));
+        // The others always have the whole size.
+        let is_own = self.method().is_some_and(|method| method.upscaler.is_own());
+        let preset = (shows_choices && !is_own).then(|| self.presets(w, cx));
         let reshade = Toggle {
             id: "reshade",
             title: "ReShade effects",
@@ -1250,6 +1242,27 @@ impl Launcher {
             .children(method)
             .children(preset)
             .child(self.extra(state, renderer::RESHADE, "reshade-folder", reshade, w, cx))
+    }
+
+    /// What makes the picture, and the menu with everything that can.
+    fn method_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let chosen = self.method().cloned();
+        let (name, text) = match &chosen {
+            Some(method) => (method.name.clone(), method.text.clone()),
+            None => Default::default(),
+        };
+        let is_gone = chosen.is_some_and(|method| method.upscaler != self.choices.upscaler);
+        let text = if is_gone {
+            format!("The one you chose isn’t there anymore, so {name} is used")
+        } else {
+            text
+        };
+        let button = self
+            .menu_button(List::Methods, "Method", name.into(), 160., w, cx)
+            .aria_description(text.clone());
+        sub_row(self.look())
+            .child(self.setting("Method", text))
+            .child(self.with_menu(List::Methods, "Method", button, w, cx))
     }
 
     /// The presets of FSR, each with a picture of how much it draws.
@@ -1310,7 +1323,8 @@ impl Launcher {
                 extras.generation
             }
         });
-        let has_upscaling = self.settings.fsr;
+        let has_upscaling =
+            self.settings.fsr && extras.is_none_or(|extras| extras.fsr == Extra::Ready);
         let works = state == Some(Extra::Ready) && has_upscaling;
         let to_graphics = (state == Some(Extra::Ready) && !has_upscaling).then(|| {
             let action = Action::PickTab(Tab::Graphics);
@@ -1325,7 +1339,7 @@ impl Launcher {
             blocked: (!has_upscaling)
                 .then(|| "Needs “Upscaling and anti-aliasing” under “Graphics”".into()),
             help: to_graphics,
-            on: self.generation(),
+            on: self.generation() && has_upscaling,
             action: Action::ToggleGeneration,
         };
         let generation = self
@@ -1455,20 +1469,30 @@ impl Launcher {
             (None, None) => "Looking…".into(),
             (None, Some(_)) => "None installed".into(),
         };
-        let open = self.menu.is_some();
-        let pick = self
-            .press(
-                "pick",
-                "Proton version",
-                Action::OpenMenu,
-                Shape { radius: 8. },
-                w,
-                cx,
-            )
+        let button = self.menu_button(List::Protons, "Proton version", name.into(), 282., w, cx);
+        setting_row(true, look)
+            .child(self.setting("Proton version", text))
+            .child(self.with_menu(List::Protons, "Proton version", button, w, cx))
+    }
+
+    /// Shows what is chosen, and opens the menu with everything else.
+    fn menu_button(
+        &mut self,
+        list: List,
+        label: &'static str,
+        chosen: SharedString,
+        width: f32,
+        w: &Window,
+        cx: &mut Cx,
+    ) -> Stateful<Div> {
+        let look = self.look();
+        let is_open = self.menu.is_some_and(|(open, _)| open == list);
+        let shape = Shape { radius: 8. };
+        self.press(list.button(), label, Action::OpenMenu(list), shape, w, cx)
             .role(Role::ComboBox)
-            .aria_value(name.clone())
-            .aria_expanded(open)
-            .w(r(282.))
+            .aria_value(chosen.clone())
+            .aria_expanded(is_open)
+            .w(r(width))
             .h(r(34.))
             .px(r(14.))
             .gap(r(8.))
@@ -1478,26 +1502,74 @@ impl Launcher {
             .bg(look.card)
             .font_weight(MEDIUM)
             .hover(move |s| s.bg(look.wash(0x38)))
-            .child(div().min_w_0().truncate().child(name))
-            .child(icon!("down", look));
-        let menu = open.then(|| deferred(self.proton_menu(w, cx)));
-        setting_row(true, look)
-            .child(self.setting("Proton version", text))
-            .child(div().relative().flex_none().child(pick).children(menu))
+            .child(div().min_w_0().truncate().child(chosen))
+            .child(icon!("down", look))
     }
 
-    fn proton_menu(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+    /// The button, and its menu while that is open.
+    fn with_menu(
+        &mut self,
+        list: List,
+        label: &'static str,
+        button: Stateful<Div>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Div {
+        let at = self.menu.filter(|(open, _)| *open == list);
+        let menu = at.map(|(_, at)| deferred(self.menu(list, label, at, w, cx)));
+        div().relative().flex_none().child(button).children(menu)
+    }
+
+    /// Each line with its name, what there is to know about it, and whether it is the chosen one.
+    fn menu_lines(&self, list: List) -> Vec<(SharedString, SharedString, bool)> {
+        match list {
+            List::Methods => {
+                let chosen = self.method();
+                let line = |one: &Method| {
+                    let is_chosen = Some(one) == chosen;
+                    (one.name.clone().into(), one.text.clone().into(), is_chosen)
+                };
+                self.methods().map(line).collect()
+            }
+            List::Protons => {
+                let chosen = self.proton();
+                let line = |one: &Proton| {
+                    (
+                        one.name.clone().into(),
+                        one.note.into(),
+                        Some(one) == chosen,
+                    )
+                };
+                self.protons.iter().flatten().map(line).collect()
+            }
+        }
+    }
+
+    fn menu(
+        &mut self,
+        list: List,
+        label: &'static str,
+        at: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Div {
         let look = self.look();
         let handle = self.handle("menu", cx);
-        let protons = self.protons.clone().unwrap_or_default();
-        let chosen = self.proton().cloned();
-        let count = protons.len() + 1;
-        let at = self.menu.unwrap_or(0);
-        let item = |index: usize, name: &str, cx: &mut Cx| {
+        let lines = self.menu_lines(list);
+        // Only the menu of Proton leads somewhere else, too.
+        let has_more = list == List::Protons;
+        // Neither may reach over the window. What there is to know about a method fits into one line.
+        let (width, height) = match list {
+            List::Methods => (606., 245.),
+            List::Protons => (366., 380.),
+        };
+        let count = lines.len() + usize::from(has_more);
+        let item = |index: usize, name: SharedString, cx: &mut Cx| {
+            let action = self.line_action(list, index);
             row()
-                .id(("proton", index))
+                .id((list.button(), index))
                 .role(Role::ListBoxOption)
-                .aria_label(name.to_owned())
+                .aria_label(name)
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
                 .when(index == at, |s| {
@@ -1510,28 +1582,43 @@ impl Launcher {
                 .rounded(r(8.))
                 .cursor_pointer()
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if this.menu.is_some_and(|at| at != index) {
-                        this.menu = Some(index);
+                    if this.menu.is_some_and(|(_, at)| at != index) {
+                        this.menu = Some((list, index));
                         cx.notify();
                     }
                 }))
+                .on_click(cx.listener(move |this, _, w, cx| this.act(action, w, cx)))
         };
-        let mut list = column()
-            .id("protons")
-            .max_h(r(380.))
+        let more = has_more.then(|| {
+            let more = item(lines.len(), "Get more versions…".into(), cx)
+                .aria_description("Opens ProtonPlus’ page in your browser")
+                .h(r(38.))
+                .child(div().w(r(18.)).flex_none())
+                .child(line("Get more versions…"));
+            let has_others = !lines.is_empty();
+            let rule = has_others.then(|| {
+                div()
+                    .flex_none()
+                    .h(px(1.))
+                    .mx(r(4.))
+                    .my(r(6.))
+                    .bg(look.wash(0x2b))
+            });
+            column().flex_none().children(rule).child(more)
+        });
+        let mut all = column()
+            .id("lines")
+            .max_h(r(height))
             .overflow_y_scroll()
             .track_scroll(&self.menu_scroll);
-        for (index, proton) in protons.iter().enumerate() {
-            let used = chosen.as_ref() == Some(proton);
-            list = list.child(
-                item(index, &proton.name, cx)
-                    .aria_selected(used)
-                    .aria_description(proton.note)
-                    .h(r(49.))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.act(Action::PickProton(index), w, cx);
-                    }))
-                    .child(if used {
+        for (index, (name, note, is_chosen)) in lines.into_iter().enumerate() {
+            all = all.child(
+                item(index, name.clone(), cx)
+                    .aria_selected(is_chosen)
+                    .aria_description(note.clone())
+                    .min_h(r(49.))
+                    .py(r(5.))
+                    .child(if is_chosen {
                         icon!("tick", look).into_any_element()
                     } else {
                         div().w(r(18.)).flex_none().into_any_element()
@@ -1541,26 +1628,20 @@ impl Launcher {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                line(proton.name.clone())
+                                line(name)
                                     .line_height(r(18.))
                                     .font_weight(MEDIUM)
                                     .truncate(),
                             )
-                            .child(soft(proton.note, look).h(r(19.)).pt(px(1.))),
+                            .child(soft(note, look).pt(px(1.))),
                     ),
             );
         }
-        let more = item(protons.len(), "Get more versions…", cx)
-            .aria_description("Opens ProtonPlus’ page in your browser")
-            .h(r(38.))
-            .on_click(cx.listener(|this, _, w, cx| this.act(Action::MoreProtons, w, cx)))
-            .child(div().w(r(18.)).flex_none())
-            .child(line("Get more versions…"));
         let whole = w.viewport_size();
         let menu = column()
             .id("menu")
             .role(Role::ListBox)
-            .aria_label("Proton version")
+            .aria_label(label)
             .track_focus(&handle)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
                 if this.menu_key(&event.keystroke.key, w, cx) {
@@ -1571,24 +1652,15 @@ impl Launcher {
             .absolute()
             .right_0()
             .top(r(43.))
-            .w(r(366.))
+            .w(r(width))
             .p(r(6.))
             .rounded(r(12.))
             .bg(look.menu)
             .border_1()
             .border_color(look.ink_at(0x33))
             .shadow(vec![shadow(16., 44., 0x0000_00a6, w)])
-            .when(!protons.is_empty(), |s| {
-                s.child(list).child(
-                    div()
-                        .flex_none()
-                        .h(px(1.))
-                        .mx(r(4.))
-                        .my(r(6.))
-                        .bg(look.wash(0x2b)),
-                )
-            })
-            .child(more);
+            .child(all)
+            .children(more);
         // A click anywhere else only closes the menu.
         let around = div()
             .occlude()

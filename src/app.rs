@@ -3,8 +3,9 @@ use crate::{
     art::{self, Shown},
     backdrops::{BACKDROPS, COLUMNS},
     look::Look,
+    methods::{self, Method},
     motion, notification,
-    overlay::{self, Choices, Generator, Preset, Upscaler},
+    overlay::{self, Choices, Generator, Preset},
     plugins, profiling,
     proton::{self, Proton},
     renderer, secrets,
@@ -71,7 +72,7 @@ pub enum Action {
     ShowSettings(Tab),
     PickTab(Tab),
     CloseSettings,
-    OpenMenu,
+    OpenMenu(List),
     CloseMenu,
     PickProton(usize),
     MoreProtons,
@@ -84,7 +85,7 @@ pub enum Action {
     ToggleGamePerformance,
     ToggleFsr,
     ToggleGeneration,
-    PickUpscaler(Upscaler),
+    PickMethod(usize),
     PickPreset(Preset),
     PickGenerator(Generator),
     ToggleAntiLag,
@@ -117,6 +118,25 @@ pub enum Action {
 pub enum Page {
     Login,
     Settings,
+}
+
+/// The menus in the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    /// What makes the picture.
+    Methods,
+    /// Its last line is "Get more versions…".
+    Protons,
+}
+
+impl List {
+    /// The button that opens it.
+    pub const fn button(self) -> &'static str {
+        match self {
+            Self::Methods => "method",
+            Self::Protons => "proton",
+        }
+    }
 }
 
 /// The parts of the settings.
@@ -259,6 +279,8 @@ pub struct Launcher {
     /// Opens ffxivk's own overlay, see `overlay`.
     pub overlay_key: String,
     pub asked_key: Option<Asked>,
+    /// What can make the picture.
+    pub methods: Vec<Method>,
     /// What the overlay can change, too. The second is what the file has.
     pub choices: Choices,
     written_choices: Choices,
@@ -272,8 +294,8 @@ pub struct Launcher {
     pub page: Page,
     /// The part of the settings that is shown.
     pub tab: Tab,
-    /// The marked line of the Proton menu while it is open.
-    pub menu: Option<usize>,
+    /// The menu that is open, and its marked line.
+    pub menu: Option<(List, usize)>,
     pub id: Entity<TextInput>,
     pub password: Entity<TextInput>,
     pub otp: Entity<TextInput>,
@@ -329,6 +351,7 @@ struct Found {
     mangohud: bool,
     game_performance: bool,
     overlay_key: String,
+    methods: Vec<Method>,
     choices: Choices,
 }
 
@@ -342,6 +365,7 @@ fn look(settings: &Settings) -> Found {
         mangohud: is_installed("mangohud"),
         game_performance: is_installed("game-performance"),
         overlay_key: overlay::key(),
+        methods: methods::all(),
         choices: overlay::choices(),
         defaults,
     }
@@ -397,6 +421,7 @@ impl Launcher {
             renderer_looking: false,
             mangohud: true,
             overlay_key: overlay::USUAL.into(),
+            methods: methods::usual(),
             choices: Choices::default(),
             written_choices: Choices::default(),
             is_writing_choices: false,
@@ -456,6 +481,21 @@ impl Launcher {
             .flatten()
             .find_map(|dir| protons.iter().find(|p| p.dir == *dir))
             .or(protons.first())
+    }
+
+    /// What the player can choose to make the picture, with the ffxivk that is there.
+    pub fn methods(&self) -> impl Iterator<Item = &Method> {
+        let has_techniques = self.extras().is_some_and(|extras| extras.techniques);
+        let is_there = move |one: &&Method| has_techniques || !one.upscaler.is_own();
+        self.methods.iter().filter(is_there)
+    }
+
+    /// The one that makes it: as in ffxivk, the first one if the chosen one is not there.
+    pub fn method(&self) -> Option<&Method> {
+        let chosen = self
+            .methods()
+            .find(|one| one.upscaler == self.choices.upscaler);
+        chosen.or_else(|| self.methods().next())
     }
 
     /// The build chosen here was removed since.
@@ -662,26 +702,41 @@ impl Launcher {
         }));
     }
 
-    /// Up, down, Home and End in the Proton menu, whose last line is "Get more versions…".
+    /// How many lines a menu has.
+    fn lines(&self, list: List) -> usize {
+        match list {
+            List::Methods => self.methods().count(),
+            List::Protons => self.protons.as_ref().map_or(0, Vec::len) + 1,
+        }
+    }
+
+    /// What a line of a menu does.
+    pub fn line_action(&self, list: List, at: usize) -> Action {
+        match list {
+            List::Methods => Action::PickMethod(at),
+            List::Protons if at + 1 == self.lines(list) => Action::MoreProtons,
+            List::Protons => Action::PickProton(at),
+        }
+    }
+
+    /// Up, down, Home and End in a menu.
     pub fn menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(at) = self.menu else { return false };
-        let last = self.protons.as_ref().map_or(0, Vec::len);
+        let Some((list, at)) = self.menu else {
+            return false;
+        };
+        let last = self.lines(list).saturating_sub(1);
         let next = match key {
             "up" => at.checked_sub(1).unwrap_or(last),
             "down" => (at + 1) % (last + 1),
             "home" => 0,
             "end" => last,
-            "enter" | "space" if at == last => {
-                self.act(Action::MoreProtons, window, cx);
-                return true;
-            }
             "enter" | "space" => {
-                self.act(Action::PickProton(at), window, cx);
+                self.act(self.line_action(list, at), window, cx);
                 return true;
             }
             _ => return false,
         };
-        self.menu = Some(next);
+        self.menu = Some((list, next));
         self.menu_scroll.scroll_to_item(next);
         cx.notify();
         true
@@ -846,12 +901,20 @@ impl Launcher {
                 self.menu = None;
                 self.focus_first(window, cx);
             }
-            Action::OpenMenu => {
+            Action::OpenMenu(list) => {
                 let protons = self.protons.as_deref().unwrap_or_default();
-                let at = self
-                    .proton()
-                    .and_then(|chosen| protons.iter().position(|p| p == chosen));
-                self.menu = Some(at.unwrap_or(protons.len()));
+                let (at, usual) = match list {
+                    List::Methods => {
+                        let chosen = self.method();
+                        (self.methods().position(|one| Some(one) == chosen), 0)
+                    }
+                    List::Protons => {
+                        let chosen = self.proton();
+                        let at = protons.iter().position(|one| Some(one) == chosen);
+                        (at, protons.len())
+                    }
+                };
+                self.menu = Some((list, at.unwrap_or(usual)));
                 self.menu_scroll.scroll_to_item(at.unwrap_or(0));
                 self.look_again(false, cx);
                 let menu = self.handle("menu", cx);
@@ -914,8 +977,12 @@ impl Launcher {
                     self.choose(cx, |choices| choices.generation = true);
                 }
             }
-            Action::PickUpscaler(upscaler) => {
-                self.choose(cx, |choices| choices.upscaler = upscaler);
+            Action::PickMethod(index) => {
+                self.close_menu(window, cx);
+                let chosen = self.methods().nth(index);
+                if let Some(upscaler) = chosen.map(|method| method.upscaler.clone()) {
+                    self.choose(cx, |choices| choices.upscaler = upscaler);
+                }
             }
             Action::PickPreset(preset) => {
                 self.choose(cx, |choices| choices.preset = preset);
@@ -1011,9 +1078,10 @@ impl Launcher {
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        let pick = self.handle("pick", cx);
-        window.focus(&pick, cx);
+        if let Some((list, _)) = self.menu.take() {
+            let button = self.handle(list.button(), cx);
+            window.focus(&button, cx);
+        }
     }
 
     fn open(&self, address: &str, cx: &mut Context<Self>) {
@@ -1078,16 +1146,20 @@ impl Launcher {
         self.is_writing_choices = true;
         cx.spawn(async move |this, cx| {
             loop {
-                let state = this.read_with(cx, |this, _| (this.written_choices, this.choices));
+                let state = this.read_with(cx, |this, _| {
+                    (this.written_choices.clone(), this.choices.clone())
+                });
                 let Ok((before, now)) = state else { return };
-                let result = aside(move || overlay::change(before, now)).await.flatten();
+                let states = (before.clone(), now.clone());
+                let result = aside(move || overlay::change(&states.0, &states.1));
+                let result = result.await.flatten();
                 let done = this.update(cx, |this, cx| {
                     this.choices_turn += 1;
                     match result {
                         Ok(()) => this.written_choices = now,
                         Err(error) => {
                             // What the player changed meanwhile stays, and is saved next.
-                            this.choices = this.choices.without(before, now);
+                            this.choices = this.choices.clone().without(before, now);
                             let title = "This setting couldn’t be saved";
                             this.tell(Notice::new(title, reason(&error)), cx);
                             cx.notify();
@@ -1200,17 +1272,19 @@ impl Launcher {
                 this.mangohud = found.mangohud;
                 if this.choices_turn == turn && !this.is_writing_choices {
                     this.overlay_key = found.overlay_key;
-                    (this.choices, this.written_choices) = (found.choices, found.choices);
+                    this.choices.clone_from(&found.choices);
+                    this.written_choices = found.choices;
                 }
+                this.methods = found.methods;
                 this.has_game_performance = found.game_performance;
                 this.game = if found.is_game {
                     Game::Found
                 } else {
                     Game::Missing
                 };
-                if let Some(at) = this.menu {
-                    let last = this.protons.as_ref().map_or(0, Vec::len);
-                    this.menu = Some(at.min(last));
+                if let Some((list, at)) = this.menu {
+                    let last = this.lines(list).saturating_sub(1);
+                    this.menu = Some((list, at.min(last)));
                 }
                 if this.settings.account.is_none()
                     && this.id.read(cx).text().is_empty()

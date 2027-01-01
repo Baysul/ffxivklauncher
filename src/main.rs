@@ -5,6 +5,7 @@ mod backdrops;
 #[cfg(debug_assertions)]
 mod demo;
 mod look;
+mod methods;
 mod motion;
 mod notification;
 mod overlay;
