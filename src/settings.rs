@@ -48,6 +48,14 @@ pub enum Theme {
     Background,
 }
 
+/// An environment variable for Proton and the game.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct Variable {
+    pub name: String,
+    pub value: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -78,6 +86,10 @@ pub struct Settings {
     /// For a profiler, see `profiling`.
     pub plugin_names: bool,
     pub renderer_dir: Option<PathBuf>,
+    /// As the player typed them, also those that do nothing, see `variables`.
+    pub variables: Vec<Variable>,
+    /// "de". None: as the desktop says.
+    pub language: Option<String>,
 }
 
 /// The defaults if there is no file. A file that cannot be understood is kept as `settings.json.bad`.

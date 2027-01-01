@@ -2,7 +2,7 @@
 //!
 //! ffxivk has one built in, and takes others from files `<name>.aa`, also while the game runs. Each begins with lines of text, as
 //! `technique.rs` in ffxivk-upscale says. What the player reads about it is there, too: `name`, and a comment `# about:`.
-use crate::renderer;
+use crate::{renderer, text::t};
 use std::{
     fs,
     io::{BufRead as _, BufReader, Read as _},
@@ -69,20 +69,12 @@ pub struct Method {
 /// Those that are always there.
 pub fn usual() -> Vec<Method> {
     [
-        (
-            Upscaler::Fsr4,
-            "FSR 4",
-            "AMD’s AI upscaling. The cleanest picture, but the slowest",
-        ),
-        (
-            Upscaler::Fsr3,
-            "FSR 3.1",
-            "AMD’s upscaling without AI. Faster, but flickers and smears more",
-        ),
+        (Upscaler::Fsr4, "FSR 4", t!("method-fsr4")),
+        (Upscaler::Fsr3, "FSR 3.1", t!("method-fsr3")),
         (
             Upscaler::Own(BUILT_IN.into()),
             "Temporal AA",
-            "Blends several full-size frames. Close to FSR 4 and faster, but weaker in fast turns",
+            t!("method-temporal"),
         ),
     ]
     .map(|(upscaler, name, text)| Method {
@@ -134,7 +126,7 @@ fn technique(path: &Path) -> Option<(String, Method)> {
         name: name.filter(|name| !name.is_empty())?,
         text: about
             .filter(|about| !about.is_empty())
-            .unwrap_or_else(|| format!("From the file {file}.aa, which doesn’t describe it")),
+            .unwrap_or_else(|| t!("method-undescribed", file = format!("{file}.aa")).into()),
     };
     Some((file.into(), method))
 }

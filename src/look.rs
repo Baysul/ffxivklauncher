@@ -92,14 +92,6 @@ impl Look {
     pub fn wash(&self, opacity: u8) -> Rgba {
         self.ink_at(if self.light { opacity / 2 } else { opacity })
     }
-
-    /// `wait`, partly transparent.
-    pub fn wait_at(&self, opacity: f32) -> Rgba {
-        Rgba {
-            a: opacity,
-            ..self.wait
-        }
-    }
 }
 
 fn alpha(color: u32, opacity: u8) -> Rgba {

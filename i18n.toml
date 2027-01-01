@@ -1,0 +1,5 @@
+# Where the texts are. Each folder in i18n is a language, named as in "de" or "pt-BR".
+fallback_language = "en"
+
+[fluent]
+assets_dir = "i18n"

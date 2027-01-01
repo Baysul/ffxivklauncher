@@ -30,6 +30,8 @@ public sealed class Settings
     {
         // XIVLauncher uses the folder that ~/.xlcore points to. With another spelling, the link in the prefix would be replaced each time.
         var folder = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(storage)));
+        // Somebody who never had XIVLauncher has none yet.
+        folder.Create();
         Storage = folder.ResolveLinkTarget(true) as DirectoryInfo ?? folder;
         GamePath = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(gamePath)));
 

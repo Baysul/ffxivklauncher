@@ -1,4 +1,7 @@
 //! Installed Proton builds: what Steam finds, without the tools that are not Proton.
+//!
+//! Their names and versions are those that the builds themselves have in their files, as Steam shows them. So a new version, or a
+//! build that nobody has heard of yet, needs no change here.
 use crate::settings;
 use std::{
     cmp::{Ordering, Reverse},
@@ -10,12 +13,18 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proton {
-    /// "Proton-CachyOS 11.0", "GE-Proton11-20"
+    /// "proton-cachyos-11.0", "Proton-GE Latest"
     pub name: String,
-    /// "Recommended. Tested with ffxivk", or that it was not, and whether it is from Steam.
-    pub note: &'static str,
+    /// "cachyos-11.0-20261204-slr", "GE-Proton11-20". Empty if it is the same as the name, or if there is none.
+    pub version: String,
+    /// The kind that ffxivk was tested with.
+    pub is_recommended: bool,
+    pub is_from_steam: bool,
     pub dir: PathBuf,
 }
+
+/// The versions of the builds that ffxivk was tested with begin with this.
+const TESTED: &str = "cachyos-";
 
 /// A build and what tells it apart from others with the same name.
 struct Build {
@@ -58,7 +67,7 @@ pub fn installed() -> Vec<Proton> {
 
     // The newest one, if there are several.
     let recommended = (0..builds.len())
-        .filter(|&i| builds[i].proton.name.starts_with("Proton-CachyOS"))
+        .filter(|&i| builds[i].proton.version.starts_with(TESTED))
         .max_by(|&a, &b| {
             natural(&builds[a].proton.name, &builds[b].proton.name)
                 .then_with(|| builds[a].date.cmp(&builds[b].date))
@@ -67,13 +76,13 @@ pub fn installed() -> Vec<Proton> {
                 .then(b.cmp(&a))
         });
     if let Some(i) = recommended {
-        builds[i].proton.note = "Recommended. Tested with ffxivk";
+        builds[i].proton.is_recommended = true;
     }
     tell_apart(&mut builds, |build| build.date.clone());
     tell_apart(&mut builds, |build| file_name(&build.proton.dir));
     let mut builds: Vec<Proton> = builds.into_iter().map(|build| build.proton).collect();
     builds.sort_by(|a, b| {
-        let first = |build: &Proton| Reverse(build.note.starts_with("Recommended"));
+        let first = |build: &Proton| Reverse(build.is_recommended);
         first(a)
             .cmp(&first(b))
             .then_with(|| natural(&a.name, &b.name))
@@ -81,13 +90,15 @@ pub fn installed() -> Vec<Proton> {
     builds
 }
 
-/// Adds more to the names that several builds have.
+/// Adds more to the names that several builds have, if it is not the same for all of them.
 fn tell_apart(builds: &mut [Build], more: impl Fn(&Build) -> String) {
-    let names: Vec<String> = builds.iter().map(|b| b.proton.name.clone()).collect();
-    for build in builds {
-        let more = more(build);
-        let same = names.iter().filter(|name| **name == build.proton.name);
-        if same.count() > 1 && !more.is_empty() {
+    let known: Vec<_> = builds
+        .iter()
+        .map(|build| (build.proton.name.clone(), more(build)))
+        .collect();
+    for (build, (name, more)) in builds.iter_mut().zip(&known) {
+        let mut same = known.iter().filter(|(other, _)| other == name);
+        if !more.is_empty() && same.any(|(_, other)| other != more) {
             build.proton.name += &format!(" ({more})");
         }
     }
@@ -101,37 +112,29 @@ fn build(dir: PathBuf, steam: bool) -> Build {
     let date = version
         .split('-')
         .find(|part| part.len() == 8 && part.bytes().all(|byte| byte.is_ascii_digit()));
+    let date = date.unwrap_or_default().to_owned();
     let name = if steam {
         // "Proton - Experimental", "Proton 10.0"
         folder.replace(" - ", " ")
-    } else if let Some(rest) = version.strip_prefix("cachyos-") {
-        format!("Proton-CachyOS {}", first_part(rest))
-    } else if let Some(rest) = version.strip_prefix("wineland-") {
-        format!("Wineland {}", first_part(rest))
-    } else if let Some(rest) = version.strip_prefix("dwproton-") {
-        format!("DW-Proton {rest}")
-    } else if version.starts_with("GE-Proton") {
-        version.to_owned()
     } else {
-        display_name(&dir).unwrap_or(folder)
+        // "proton-cachyos-11.0-20261204 (steam linux runtime)". The version has the rest, too, and `tell_apart` brings back what
+        // somebody with several needs.
+        let name = display_name(&dir).unwrap_or(folder);
+        let short = name.split(" (").next().unwrap_or_default();
+        let short = short.strip_suffix(&date).unwrap_or(short);
+        short.trim_end_matches(['-', ' ']).to_owned()
     };
     Build {
-        date: date.unwrap_or_default().to_owned(),
+        date,
         steam_runtime: version.ends_with("-slr"),
         proton: Proton {
+            version: if version == name { "" } else { version }.to_owned(),
             name,
-            note: if steam {
-                "From Steam. Not tested with ffxivk"
-            } else {
-                "Not tested with ffxivk"
-            },
+            is_recommended: false,
+            is_from_steam: steam,
             dir,
         },
     }
-}
-
-fn first_part(version: &str) -> &str {
-    version.split('-').next().unwrap_or(version)
 }
 
 fn display_name(dir: &Path) -> Option<String> {

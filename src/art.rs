@@ -38,6 +38,11 @@ struct Original {
     top: u32,
 }
 
+/// How much is downloaded for the animation. None: it is only a still picture.
+pub fn video_size(art: Art) -> Option<u64> {
+    original(art).map(|video| video.size)
+}
+
 /// None: it is only a still picture.
 fn original(art: Art) -> Option<Original> {
     Some(match art {
@@ -201,7 +206,7 @@ pub fn fetch_pictures(chosen: Art, arrived: &async_channel::Sender<()>) {
         for _ in 0..4 {
             scope.spawn(|| {
                 while let Some(about) = next() {
-                    if !report(about.name, fetch_still(about.art)) {
+                    if !report(&format!("{:?}", about.art), fetch_still(about.art)) {
                         return;
                     }
                 }

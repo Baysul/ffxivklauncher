@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 
+using Microsoft.Win32.SafeHandles;
+
 using Serilog;
 
 using XIVLauncher.Common;
@@ -25,6 +27,18 @@ internal sealed partial class Patching(Settings settings, Launcher launcher, str
         Output.Step(step, true);
         Log.Information("{Count} patches, {Bytes} bytes", patches.Length, patches.Sum(patch => patch.Length));
 
+        using (Lock(settings))
+        {
+            Prepare(repository, patches);
+            await Install(repository, step, patches, uniqueId);
+        }
+
+        Stop.Token.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>For whoever changes the game's files: nobody else may use them meanwhile.</summary>
+    public static IDisposable Lock(Settings settings)
+    {
         if (GameFiles.Running(withLauncher: true).Count > 0)
             throw new SessionException("game_open", "The game or another launcher runs, so its files cannot be changed");
 
@@ -34,20 +48,15 @@ internal sealed partial class Patching(Settings settings, Launcher launcher, str
         if (folder < 0)
             throw new SessionException("game_missing", "The game folder cannot be opened");
 
-        try
-        {
-            if (Native.flock(folder, Native.LOCK_EX | Native.LOCK_NB) != 0)
-                throw new SessionException("game_open", "The game is being patched already");
+        var handle = new SafeFileHandle(folder, true);
 
-            Prepare(repository, patches);
-            await Install(repository, step, patches, uniqueId);
-        }
-        finally
+        if (Native.flock(folder, Native.LOCK_EX | Native.LOCK_NB) != 0)
         {
-            _ = Native.close(folder);
+            handle.Dispose();
+            throw new SessionException("game_open", "The game is being patched already");
         }
 
-        Stop.Token.ThrowIfCancellationRequested();
+        return handle;
     }
 
     /// <summary>

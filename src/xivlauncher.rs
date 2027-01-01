@@ -33,6 +33,11 @@ pub fn storage() -> PathBuf {
     settings::data_home().join("dev.goats.xivlauncher")
 }
 
+/// Dalamud's logs and crash reports, and XIVLauncher's own.
+pub fn logs() -> PathBuf {
+    storage().join("logs")
+}
+
 pub fn defaults() -> Defaults {
     let storage = storage();
     let ini = read(&storage.join("launcher.ini"));

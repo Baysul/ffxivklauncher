@@ -42,6 +42,8 @@ pub struct Play {
     pub overlay: bool,
     pub game_performance: bool,
     pub dalamud: bool,
+    /// Only checks and repairs the game's files. What is about starting the game does not count then.
+    pub is_repair: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -54,6 +56,10 @@ pub enum Step {
     Dalamud,
     Proton,
     Start,
+    /// umu downloads the container that Proton runs in, before the game appears.
+    Runtime,
+    RepairCheck,
+    RepairFix,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -78,6 +84,8 @@ pub enum ErrorCode {
     ProtonMissing,
     StartFailed,
     LoginChanged,
+    RepairFailed,
+    RepairUnsupported,
     Cancelled,
     #[serde(other)]
     Internal,
@@ -107,6 +115,10 @@ pub enum Event {
         code: i32,
         seconds: u64,
     },
+    /// All files are right now. So many were not before.
+    Repaired {
+        files: u32,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -118,7 +130,7 @@ impl Event {
     fn is_last(&self) -> bool {
         matches!(
             self,
-            Self::Status { .. } | Self::Exited { .. } | Self::Error { .. }
+            Self::Status { .. } | Self::Exited { .. } | Self::Repaired { .. } | Self::Error { .. }
         )
     }
 }
@@ -144,15 +156,25 @@ enum Command<'a> {
         game_performance: bool,
         dalamud: bool,
     },
+    Repair {
+        storage: &'a Path,
+        game_dir: &'a Path,
+        log: &'a Path,
+        id: &'a str,
+        password: &'a str,
+        otp: &'a str,
+        steam: bool,
+    },
     Start {
         env: &'a BTreeMap<String, String>,
+        player_env: &'a BTreeMap<String, String>,
     },
     Cancel,
 }
 
 /// A running helper. Dropping it closes its input, which stops it unless the game has started.
 pub struct Session {
-    /// Closes after the last event, which is `Status`, `Exited` or `Error`.
+    /// Closes after the last event, which is `Status`, `Exited`, `Repaired` or `Error`.
     pub events: async_channel::Receiver<Event>,
     input: Mutex<ChildStdin>,
 }
@@ -160,18 +182,31 @@ pub struct Session {
 impl Session {
     pub fn play(play: &Play) -> Result<Self> {
         let log = log_file();
-        let command = Command::Play {
-            storage: &xivlauncher::storage(),
-            game_dir: &play.game_dir,
-            log: &log,
-            id: &play.id,
-            password: &play.password.0,
-            otp: &play.otp.0,
-            steam: play.steam,
-            proton: &play.proton,
-            overlay: play.overlay,
-            game_performance: play.game_performance,
-            dalamud: play.dalamud,
+        let storage = xivlauncher::storage();
+        let command = if play.is_repair {
+            Command::Repair {
+                storage: &storage,
+                game_dir: &play.game_dir,
+                log: &log,
+                id: &play.id,
+                password: &play.password.0,
+                otp: &play.otp.0,
+                steam: play.steam,
+            }
+        } else {
+            Command::Play {
+                storage: &storage,
+                game_dir: &play.game_dir,
+                log: &log,
+                id: &play.id,
+                password: &play.password.0,
+                otp: &play.otp.0,
+                steam: play.steam,
+                proton: &play.proton,
+                overlay: play.overlay,
+                game_performance: play.game_performance,
+                dalamud: play.dalamud,
+            }
         };
         Self::start(&command, &log)
     }
@@ -187,9 +222,13 @@ impl Session {
         Self::start(&command, &log)
     }
 
-    /// The answer to `Ready`, with the environment for the game.
-    pub fn start_game(&self, env: &BTreeMap<String, String>) {
-        self.send(&Command::Start { env });
+    /// The answer to `Ready`, with the environment for the game: ours, and what the player wants, which comes after ours.
+    pub fn start_game(
+        &self,
+        env: &BTreeMap<String, String>,
+        player_env: &BTreeMap<String, String>,
+    ) {
+        self.send(&Command::Start { env, player_env });
     }
 
     /// Asks the helper to stop. It answers with an error event, `Cancelled`.

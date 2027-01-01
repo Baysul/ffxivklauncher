@@ -90,11 +90,13 @@ pub enum Kind {
 pub struct TextInput {
     focus_handle: FocusHandle,
     kind: Kind,
-    /// The name for screen readers.
-    label: &'static str,
+    /// The name for screen readers, in the present language.
+    label: fn() -> SharedString,
+    /// As high as a button, and the name stands in it while it is empty.
+    is_small: bool,
     shown: bool,
     /// What is wrong with the content, for screen readers. The field is outlined.
-    problem: Option<&'static str>,
+    problem: Option<SharedString>,
     content: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -109,11 +111,23 @@ pub struct TextInput {
 impl EventEmitter<InputEvent> for TextInput {}
 
 impl TextInput {
-    pub fn new(kind: Kind, label: &'static str, cx: &mut Context<Self>) -> Self {
+    /// For a row with others. The name stands in it while it is empty.
+    pub fn small(label: fn() -> SharedString, text: String, cx: &mut Context<Self>) -> Self {
+        let end = text.len();
+        Self {
+            is_small: true,
+            content: text.into(),
+            selected_range: end..end,
+            ..Self::new(Kind::Plain, label, cx)
+        }
+    }
+
+    pub fn new(kind: Kind, label: fn() -> SharedString, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle().tab_stop(true),
             kind,
             label,
+            is_small: false,
             shown: false,
             problem: None,
             content: SharedString::default(),
@@ -151,13 +165,15 @@ impl TextInput {
         cx.notify();
     }
 
-    pub fn problem(&self) -> Option<&'static str> {
-        self.problem
+    pub fn problem(&self) -> Option<SharedString> {
+        self.problem.clone()
     }
 
-    pub fn set_problem(&mut self, problem: Option<&'static str>, cx: &mut Context<Self>) {
-        self.problem = problem;
-        cx.notify();
+    pub fn set_problem(&mut self, problem: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.problem != problem {
+            self.problem = problem;
+            cx.notify();
+        }
     }
 
     fn hidden(&self) -> bool {
@@ -812,12 +828,21 @@ impl Render for TextInput {
             Kind::Plain => (Role::TextInput, Some(self.content.clone())),
             Kind::Digits(_) => (Role::NumberInput, Some(self.content.clone())),
         };
+        let label = (self.label)();
+        let (height, edge, size) = if self.is_small {
+            (34., 10., 14.)
+        } else {
+            (44., 14., 15.)
+        };
+        let hint = (self.is_small && self.content.is_empty()).then(|| label.clone());
         div()
-            .id(self.label)
+            .id("field")
             .role(role)
-            .aria_label(self.label)
+            .aria_label(label)
             .when_some(value, |s, value| s.aria_value(value))
-            .when_some(self.problem, |s, problem| s.aria_description(problem))
+            .when_some(self.problem.clone(), |s, problem| {
+                s.aria_description(problem)
+            })
             // Selecting text must not drag the window.
             .block_mouse_except_scroll()
             .relative()
@@ -850,11 +875,11 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .h(r(44.))
-            .pl(r(14.))
+            .h(r(height))
+            .pl(r(edge))
             // The button that shows the password is over the end of its field.
-            .pr(r(if self.kind == Kind::Secret { 42. } else { 14. }))
-            .rounded(r(9.))
+            .pr(r(if self.kind == Kind::Secret { 42. } else { edge }))
+            .rounded(r(if self.is_small { 8. } else { 9. }))
             .border_1()
             .border_color(if self.problem.is_some() {
                 look.wait
@@ -866,7 +891,8 @@ impl Render for TextInput {
             } else {
                 look.card
             })
-            .text_size(r(15.))
+            .text_size(r(size))
+            .children(hint.map(|hint| div().absolute().text_color(look.soft()).child(hint)))
             .child(TextElement { input: cx.entity() })
             // The outline covers the border, which is 1 px wide.
             .when(focused, |s| s.child(ring(-2., 10., &look)))

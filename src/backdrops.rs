@@ -1,12 +1,22 @@
 //! The backgrounds of the Korean launcher, and how the window shows each one.
-use crate::settings::Art;
+use crate::{settings::Art, text::t};
+use gpui::SharedString;
+
+#[derive(Clone, Copy)]
+pub enum Expansion {
+    RealmReborn,
+    Heavensward,
+    Stormblood,
+    Shadowbringers,
+    Endwalker,
+    Dawntrail,
+}
 
 /// In the order of the picker: a row of light pictures above a row of dark ones, and in each row
 /// two for every expansion. The names in the settings file are those of `Art`.
 pub struct Backdrop {
     pub art: Art,
-    pub name: &'static str,
-    pub expansion: &'static str,
+    pub expansion: Expansion,
     /// On the server, in the folder `art::SOURCE`.
     pub file: &'static str,
     pub size: u64,
@@ -20,6 +30,48 @@ pub struct Backdrop {
     /// The panel, the menus, the accent, the accent under the pointer, and the progress bar.
     /// White text has a contrast of at least 4.5:1 on the first four.
     pub colors: [u32; 5],
+}
+
+impl Backdrop {
+    pub fn name(&self) -> SharedString {
+        match self.art {
+            Art::WhiteMage => t!("art-white-mage"),
+            Art::Chocobos => t!("art-chocobos"),
+            Art::Dragon => t!("art-dragon"),
+            Art::Manacutters => t!("art-manacutters"),
+            Art::RedMage => t!("art-red-mage"),
+            Art::Monks => t!("art-monks"),
+            Art::SinEater => t!("art-sin-eater"),
+            Art::Yshtola => t!("art-yshtola"),
+            Art::Alisaie => t!("art-alisaie"),
+            Art::Alphinaud => t!("art-alphinaud"),
+            Art::Viper => t!("art-viper"),
+            Art::Graha => t!("art-graha"),
+            Art::Warrior => t!("art-warrior"),
+            Art::BlackMage => t!("art-black-mage"),
+            Art::Astrologian => t!("art-astrologian"),
+            Art::Dragoon => t!("art-dragoon"),
+            Art::Samurai => t!("art-samurai"),
+            Art::Zenos => t!("art-zenos"),
+            Art::DarkKnight => t!("art-dark-knight"),
+            Art::Thancred => t!("art-thancred"),
+            Art::Paladin => t!("art-paladin"),
+            Art::Venat => t!("art-venat"),
+            Art::Krile => t!("art-krile"),
+            Art::Erenville => t!("art-erenville"),
+        }
+    }
+
+    pub fn expansion(&self) -> SharedString {
+        match self.expansion {
+            Expansion::RealmReborn => t!("expansion-realm-reborn"),
+            Expansion::Heavensward => t!("expansion-heavensward"),
+            Expansion::Stormblood => t!("expansion-stormblood"),
+            Expansion::Shadowbringers => t!("expansion-shadowbringers"),
+            Expansion::Endwalker => t!("expansion-endwalker"),
+            Expansion::Dawntrail => t!("expansion-dawntrail"),
+        }
+    }
 }
 
 /// How many there are in a row.
@@ -41,8 +93,7 @@ const _: () = {
 pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     Backdrop {
         art: Art::WhiteMage,
-        name: "White mage",
-        expansion: "A Realm Reborn",
+        expansion: Expansion::RealmReborn,
         file: "Light_BG_1.jpg",
         size: 604_844,
         sha256: "b02ee064d0c4b21e0b51cd3c45c65ef5846e90294e6e8ecebbe1bc80776347e3",
@@ -53,8 +104,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Chocobos,
-        name: "Chocobo riders",
-        expansion: "A Realm Reborn",
+        expansion: Expansion::RealmReborn,
         file: "Light_BG_2.jpg",
         size: 1_878_034,
         sha256: "b3f7dd0cbe5b27956ab72d31d4b184a57cd5e83f3e73cf953787ae2f8ed67357",
@@ -65,8 +115,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Dragon,
-        name: "Dragon and dragoon",
-        expansion: "Heavensward",
+        expansion: Expansion::Heavensward,
         file: "Light_BG_3.jpg",
         size: 674_641,
         sha256: "6ca62c311765dc1f7b7e57ce96f5d25f5133311a8ebaf28a17ebc753cc4f353f",
@@ -77,8 +126,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Manacutters,
-        name: "Manacutters",
-        expansion: "Heavensward",
+        expansion: Expansion::Heavensward,
         file: "Light_BG_4.jpg",
         size: 1_023_387,
         sha256: "850c90ce0474c3f9e2c8721e37130c0bf7e38fe5c0632442c428cd924ee7d98a",
@@ -89,8 +137,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::RedMage,
-        name: "Red mage",
-        expansion: "Stormblood",
+        expansion: Expansion::Stormblood,
         file: "Light_BG_5.jpg",
         size: 555_542,
         sha256: "32bcf0f0e1dcfd6e271f4dd078eaf6f970cb8067690b5bc6ecc97e854c26e61e",
@@ -101,8 +148,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Monks,
-        name: "Monks",
-        expansion: "Stormblood",
+        expansion: Expansion::Stormblood,
         file: "Light_BG_6.jpg",
         size: 443_262,
         sha256: "ed9a73b548671a108c400c51e1dd27f300b602fadb302744a37bc7cd240aaebd",
@@ -113,8 +159,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::SinEater,
-        name: "Sin eater",
-        expansion: "Shadowbringers",
+        expansion: Expansion::Shadowbringers,
         file: "Light_BG_7.jpg",
         size: 540_885,
         sha256: "286435758852051c351446124844a2d4cdc10d27571bb399d8719d1cf6c2cd02",
@@ -125,8 +170,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Yshtola,
-        name: "Y’shtola",
-        expansion: "Shadowbringers",
+        expansion: Expansion::Shadowbringers,
         file: "Light_BG_8.jpg",
         size: 479_064,
         sha256: "2dded960ab0e3e3f6dfb3613025a9aa1ad66ec6f3773834326b3b8b200457a85",
@@ -137,8 +181,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Alisaie,
-        name: "Alisaie",
-        expansion: "Endwalker",
+        expansion: Expansion::Endwalker,
         file: "Light_BG_9.jpg",
         size: 860_764,
         sha256: "3265bd3358ade117a44166064f0301225c92d1a74953bbf21a1720d9b5418efd",
@@ -149,8 +192,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Alphinaud,
-        name: "Alphinaud",
-        expansion: "Endwalker",
+        expansion: Expansion::Endwalker,
         file: "Light_BG_10.jpg",
         size: 816_688,
         sha256: "3bfa5306c5b060f7ab133ecf66d9771352964a10800a81b9793e1ac0b8c1e063",
@@ -161,8 +203,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Viper,
-        name: "Viper",
-        expansion: "Dawntrail",
+        expansion: Expansion::Dawntrail,
         file: "Light_BG_12.jpg",
         size: 795_256,
         sha256: "7bdf2357ebfe2c2612d3f15a60b7bd912f256e8442629683ceddb30248513b7b",
@@ -173,8 +214,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Graha,
-        name: "G’raha Tia",
-        expansion: "Dawntrail",
+        expansion: Expansion::Dawntrail,
         file: "Light_BG_11.jpg",
         size: 742_750,
         sha256: "6847ebc079bdf3960caf002d26d60e7b91fd91ca46c88de1b1da9a2a8f7b42c2",
@@ -185,8 +225,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Warrior,
-        name: "Warrior of Light",
-        expansion: "A Realm Reborn",
+        expansion: Expansion::RealmReborn,
         file: "Dark_BG_1.jpg",
         size: 579_041,
         sha256: "fba109d7ebb083dee9beb5b4971dc122e8456b4e8b1e1af8a92f0219380fba1a",
@@ -197,8 +236,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::BlackMage,
-        name: "Black mage",
-        expansion: "A Realm Reborn",
+        expansion: Expansion::RealmReborn,
         file: "Dark_BG_2.jpg",
         size: 701_725,
         sha256: "42dbf7cb4f617d74a0d0c19ec570e291741d162bfd693891ea504e9f69ce8841",
@@ -209,8 +247,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Astrologian,
-        name: "Astrologian",
-        expansion: "Heavensward",
+        expansion: Expansion::Heavensward,
         file: "Dark_BG_3.jpg",
         size: 669_146,
         sha256: "2180c18b53fd2ce61a92fc97c0c09017a18ed3b75817123580f72ff781892546",
@@ -221,8 +258,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Dragoon,
-        name: "Azure dragoon",
-        expansion: "Heavensward",
+        expansion: Expansion::Heavensward,
         file: "Dark_BG_4.jpg",
         size: 619_627,
         sha256: "1d7c31d64f02f4e7b7960d1ec896ee32268fc6c6464a2f99f9871fb02407d77c",
@@ -233,8 +269,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Samurai,
-        name: "Samurai",
-        expansion: "Stormblood",
+        expansion: Expansion::Stormblood,
         file: "Dark_BG_5.jpg",
         size: 792_815,
         sha256: "6fcf77590facc9c8a0e2c14b826dbcffb71c1bd9809b3861280cdacb1913208d",
@@ -245,8 +280,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Zenos,
-        name: "Zenos",
-        expansion: "Stormblood",
+        expansion: Expansion::Stormblood,
         file: "Dark_BG_6.jpg",
         size: 1_196_472,
         sha256: "eb620ded589c624258cb224ce6496b40d250692f6a800521518cad60ae43bcc9",
@@ -257,8 +291,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::DarkKnight,
-        name: "Dark knight",
-        expansion: "Shadowbringers",
+        expansion: Expansion::Shadowbringers,
         file: "Dark_BG_7.jpg",
         size: 621_824,
         sha256: "88826c3131774e62ca5c6d8b35e40ce307537b5663371fdbd196127d24c10d2a",
@@ -269,8 +302,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Thancred,
-        name: "Thancred",
-        expansion: "Shadowbringers",
+        expansion: Expansion::Shadowbringers,
         file: "Dark_BG_8.jpg",
         size: 950_321,
         sha256: "c441f9ad12053dc3625fdd91a469fd43c8083b189a7a0f4290859c017846198b",
@@ -281,8 +313,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Paladin,
-        name: "Paladin",
-        expansion: "Endwalker",
+        expansion: Expansion::Endwalker,
         file: "Dark_BG_9.jpg",
         size: 652_401,
         sha256: "361e2aad66ce35c76771cfbec50af5ff96ad37f453f8c82b30bc00ed84c7e52b",
@@ -293,8 +324,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Venat,
-        name: "Venat",
-        expansion: "Endwalker",
+        expansion: Expansion::Endwalker,
         file: "Dark_BG_10.jpg",
         size: 646_098,
         sha256: "d02d974415a33c3765711d79783c49562593d7496d476b98250ea08960e2a07e",
@@ -305,8 +335,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Krile,
-        name: "Krile",
-        expansion: "Dawntrail",
+        expansion: Expansion::Dawntrail,
         file: "Dark_BG_12.jpg",
         size: 1_707_681,
         sha256: "9172b57d00fc776e8c5feca36a15f94e41cba08fb36c935c970bed15d4fed9e3",
@@ -317,8 +346,7 @@ pub static BACKDROPS: [Backdrop; 2 * COLUMNS] = [
     },
     Backdrop {
         art: Art::Erenville,
-        name: "Erenville",
-        expansion: "Dawntrail",
+        expansion: Expansion::Dawntrail,
         file: "Dark_BG_11.jpg",
         size: 797_805,
         sha256: "e66c4548cdf245e0f7b22c8d05dab6a278026be737303742b9a60977e721329b",

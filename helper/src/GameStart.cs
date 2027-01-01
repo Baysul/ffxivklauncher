@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Formats.Tar;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 
 using Serilog;
 
@@ -25,8 +26,14 @@ namespace Ffxivk.Session;
 /// <summary>How to start the game: from the command and from the login.</summary>
 public sealed record GameOptions(string Proton, bool Overlay, bool GamePerformance, bool Steam, string UniqueId, int Region, int MaxExpansion);
 
+/// <summary>
+/// The launcher's variables for the game, and those that the player added in its settings. If both have a name, the launcher's counts, because
+/// its settings would say something wrong otherwise.
+/// </summary>
+public sealed record GameEnvironment(IReadOnlyDictionary<string, string> Own, IReadOnlyDictionary<string, string> Player);
+
 /// <summary>XIVLauncher's MainPage.StartGameAndAddon and Program.CreateCompatToolsInstance, always with Proton.</summary>
-public sealed class GameStart(Settings settings, Launcher launcher, HttpClient http, GameOptions options)
+public sealed partial class GameStart(Settings settings, Launcher launcher, HttpClient http, GameOptions options)
 {
     /// <summary>Ends with the event "exited".</summary>
     public async Task Run(DalamudSetup? dalamud)
@@ -44,15 +51,16 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
             troubleshooting = await check.WaitAsync(Stop.Token);
         }
 
-        var environment = await Confirm();
+        var (environment, player) = await Confirm();
 
         // From here, programs change the prefix. They are not interrupted.
         Stop.Token.ThrowIfCancellationRequested();
         Output.Step("proton", false);
 
-        SetEnvironment(environment);
-        var tools = CreateTools(await EnsureUmu());
-        ClearEnvironment(tools);
+        SetEnvironment(environment, player);
+        var tools = CreateTools(await EnsureUmu(), player);
+        SetPlayerEnvironment(tools, environment, player);
+        ClearEnvironment(tools, player);
         await PrepareProton(tools);
         StartApps(tools);
         var bridge = StartDiscordBridge();
@@ -66,6 +74,7 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
 
         Stop.Close();
         Output.Step("start", false);
+        ConsoleToLog.Watch = WatchRuntime;
 
         var before = GameFiles.Running(withLauncher: false);
 
@@ -75,6 +84,7 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         using var process = Launch(new UnixGameRunner(tools, dalamudLauncher, dalamudReady), gameArguments);
         forProfiler.ForEach(variable => Environment.SetEnvironmentVariable(variable.Key, null));
         var (pid, clock) = await FindGame(process, before, dalamudReady);
+        ConsoleToLog.Watch = null;
 
         Output.Started(pid);
         HoldPerformance(pid);
@@ -100,7 +110,7 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
     }
 
     /// <summary>Tells the launcher that the game is about to start, and returns the variables it wants for the game.</summary>
-    public required Func<Task<IReadOnlyDictionary<string, string>>> Confirm { get; init; }
+    public required Func<Task<GameEnvironment>> Confirm { get; init; }
 
     /// <summary>Called after the game has ended, before the last event.</summary>
     public Action? Finished { get; init; }
@@ -150,7 +160,29 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         return new UmuLauncherRelease(program, "");
     }
 
-    private CompatibilityTools CreateTools(UmuLauncherRelease? umu)
+    private static bool downloadsRuntime;
+
+    /// <summary>
+    /// umu downloads the container that Proton runs in when it is missing or there is a newer one. That is hundreds of megabytes, and the game
+    /// only appears afterwards. umu says so in its error output, but not how much is done. With other words than these, nothing changes.
+    /// </summary>
+    private static void WatchRuntime(string line)
+    {
+        // It says "Running ..." last, when Proton starts.
+        bool? now = RuntimeDownload().IsMatch(line) ? true : line.StartsWith("INFO: Running ", StringComparison.Ordinal) ? false : null;
+
+        if (now is not { } downloads || downloads == downloadsRuntime)
+            return;
+
+        downloadsRuntime = downloads;
+        Output.Step(downloads ? "runtime" : "start", false);
+    }
+
+    /// <summary>"Downloading steamrt4 (4.0.20261204.1), please wait...", or "Found '...' in cache, resuming..." after an interruption.</summary>
+    [GeneratedRegex(@"^INFO: (Downloading \S+ \(.*\), please wait|Found '.*' in cache, resuming)")]
+    private static partial Regex RuntimeDownload();
+
+    private CompatibilityTools CreateTools(UmuLauncherRelease? umu, IReadOnlyDictionary<string, string> player)
     {
         var proton = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.Proton)));
 
@@ -165,7 +197,7 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
 
         // The game's error output comes to our log through the console, see Output. XIVLauncher's second copy of it is not needed.
         var wine = new WineSettings(new ProtonCustomRelease(proton.Name, proton.Name, proton.Name, proton.Parent?.FullName ?? "/", ""),
-            umu, settings.DllOverrides, paths, DebugVars(), new FileInfo("/dev/null"), settings.Sync, settings.Wayland, false, false);
+            umu, DllOverrides(player), paths, DebugVars(), new FileInfo("/dev/null"), settings.Sync, settings.Wayland, false, false);
 
         var (hud, hudText) = Hud();
 
@@ -176,6 +208,19 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         return new CompatibilityTools(wine, new DxvkCustomRelease("Enabled", "Enabled", "", ""), settings.FrameRate, hud, hudText,
             settings.Nvapi ? new NvapiCustomRelease("Enabled", "Enabled", "", "") : new NvapiCustomRelease("Disabled", "Disabled", "DISABLED", ""),
             settings.GameMode, false, false, ExtraCommands(hud));
+    }
+
+    /// <summary>XIVLauncher adds its own to them. It does not allow all DLLs, because it needs some itself.</summary>
+    private string DllOverrides(IReadOnlyDictionary<string, string> player)
+    {
+        if (!player.TryGetValue("WINEDLLOVERRIDES", out var own))
+            return settings.DllOverrides;
+
+        if (WineSettings.WineDLLOverrideIsValid(own))
+            return own.TrimEnd(';');
+
+        Log.Warning("The player's WINEDLLOVERRIDES cannot be used");
+        return settings.DllOverrides;
     }
 
     /// <summary>The overlay is MangoHud, with the player's settings for it in XIVLauncher if there are any. DXVK's own is never on.</summary>
@@ -235,8 +280,8 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         };
     }
 
-    /// <summary>The fixes and additional arguments of XIVLauncher, then the launcher's own variables.</summary>
-    private void SetEnvironment(IReadOnlyDictionary<string, string> environment)
+    /// <summary>The fixes and additional arguments of XIVLauncher, then the player's and the launcher's own variables.</summary>
+    private void SetEnvironment(IReadOnlyDictionary<string, string> environment, IReadOnlyDictionary<string, string> player)
     {
         if (settings.FixLocale && FindCLocale() is { } locale)
         {
@@ -271,6 +316,10 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
             Environment.SetEnvironmentVariable(name, parts[0].EndsWith('+') ? Environment.GetEnvironmentVariable(name) + parts[1] : parts[1]);
         }
 
+        // Some are read before the prefix is used, as PROTONPREFIX and PROTON_LOG. SetPlayerEnvironment does the rest.
+        foreach (var (name, value) in player.Where(variable => !Reserved.Contains(variable.Key)))
+            Environment.SetEnvironmentVariable(name, value);
+
         foreach (var (name, value) in environment)
         {
             if (!IsForProfiler(name))
@@ -278,10 +327,36 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
         }
     }
 
+    /// <summary>
+    /// What the player cannot set, as in the launcher's variables.rs: where the prefix, Proton and the game are, and what would have Proton write
+    /// the game's arguments to a file, and so the session id.
+    /// </summary>
+    private static readonly HashSet<string> Reserved =
+    [
+        "WINEPREFIX", "PROTONPATH", "PROTON_VERB", "PROTON_DUMP_DEBUG_COMMANDS", "STORE", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+        "STEAM_COMPAT_INSTALL_PATH", "STEAM_COMPAT_MOUNTS", "PROTON_LOG_DIR",
+    ];
+
+    /// <summary>
+    /// XIVLauncher gives its own variables to each program, for example DXVK_FRAME_RATE and PROTON_USE_NTSYNC, which would win. Those among them
+    /// that are the player's do so here. PROTON_LOG is not: see <see cref="DebugVars"/>.
+    /// </summary>
+    private static void SetPlayerEnvironment(CompatibilityTools tools, IReadOnlyDictionary<string, string> environment, IReadOnlyDictionary<string, string> player)
+    {
+        foreach (var (name, value) in player)
+        {
+            if (!Reserved.Contains(name) && !environment.ContainsKey(name) && name is not ("WINEDLLOVERRIDES" or "PROTON_LOG" or "LD_PRELOAD"))
+                tools.Settings.EnvVars[name] = value;
+        }
+
+        if (player.Count > 0)
+            Log.Information("The player's variables: {Names:l}", string.Join(", ", player.Keys));
+    }
+
     /// <summary>Has .NET write down what it compiles.</summary>
     private static bool IsForProfiler(string name) => name == "DOTNET_EnableEventPipe" || name.StartsWith("DOTNET_EventPipe", StringComparison.Ordinal);
 
-    private static void ClearEnvironment(CompatibilityTools tools)
+    private static void ClearEnvironment(CompatibilityTools tools, IReadOnlyDictionary<string, string> player)
     {
         // See DebugVars. With a value, Proton also does not look for one in its own settings.
         Environment.SetEnvironmentVariable("PROTON_LOG", "0");
@@ -292,7 +367,9 @@ public sealed class GameStart(Settings settings, Launcher launcher, HttpClient h
             if (Environment.GetEnvironmentVariable(name) is null)
                 continue;
 
-            Log.Information("The variable {Name:l} is set by XIVLauncher's settings", name);
+            if (!player.ContainsKey(name))
+                Log.Information("The variable {Name:l} is set by XIVLauncher's settings", name);
+
             Environment.SetEnvironmentVariable(name, null);
         }
     }

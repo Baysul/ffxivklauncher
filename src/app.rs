@@ -3,24 +3,28 @@ use crate::{
     art::{self, Shown},
     backdrops::{BACKDROPS, COLUMNS},
     look::Look,
+    menu_entry,
     methods::{self, Method},
     motion, notification,
     overlay::{self, Choices, Generator, Preset},
-    plugins, profiling,
+    plugins, prefix, profiling,
     proton::{self, Proton},
     renderer, secrets,
     session::{self, Event, Secret, Session},
-    settings::{self, Art, Settings, Theme},
+    settings::{self, Art, Settings, Theme, Variable},
+    text::{self, t},
     text_input::{InputEvent, Kind, TextInput},
     ui,
+    variables::{self, Trouble},
     words::{self, Notice},
     xivlauncher::{self, Defaults},
 };
 use anyhow::{Context as _, Result};
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyBinding,
-    Keystroke, PathPromptOptions, ScrollHandle, Subscription, Task, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    KeyBinding, Keystroke, PathPromptOptions, ScrollHandle, SharedString, Subscription, Task,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, actions,
+    prelude::*, px, size,
 };
 use std::{
     cell::Cell,
@@ -40,6 +44,9 @@ const MOG_STATION: &str = "https://sqex.to/Msp";
 const LODESTONE: &str = "https://na.finalfantasyxiv.com/lodestone/news/category/2";
 const PROTON_PLUS: &str = "https://flathub.org/apps/com.vysp3r.ProtonPlus";
 
+/// The same program in the applications menu.
+const PROTON_PLUS_ENTRY: &str = "com.vysp3r.ProtonPlus";
+
 /// A game that ends sooner did not run properly.
 const TOO_SHORT: u64 = 60;
 
@@ -50,7 +57,31 @@ const GRACE: Duration = Duration::from_millis(300);
 /// A click this soon was meant for the closed picker, not for the background that is there now.
 const OPENING: Duration = Duration::from_millis(250);
 
-const LOADING: &str = "Downloading the background…";
+/// What there is to say about the background.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    Loading,
+    Incomplete,
+    LessMotion,
+    LoadingAnimation,
+    NeedsFfmpeg,
+    NoAnimation,
+    BrokenAnimation,
+}
+
+impl Note {
+    pub fn text(self) -> SharedString {
+        match self {
+            Self::Loading => t!("art-loading"),
+            Self::Incomplete => t!("art-incomplete"),
+            Self::LessMotion => t!("art-less-motion"),
+            Self::LoadingAnimation => t!("art-loading-animation"),
+            Self::NeedsFfmpeg => t!("art-needs-ffmpeg"),
+            Self::NoAnimation => t!("art-no-animation"),
+            Self::BrokenAnimation => t!("art-broken-animation"),
+        }
+    }
+}
 
 actions!(launcher, [TabNext, TabPrevious, Escape]);
 
@@ -76,6 +107,20 @@ pub enum Action {
     CloseMenu,
     PickProton(usize),
     MoreProtons,
+    /// The first one is the desktop's.
+    PickLanguage(usize),
+    AddVariable,
+    /// The row with this number, see `VariableRow`.
+    RemoveVariable(usize),
+    /// The next login is for a repair of the game's files.
+    AskRepair,
+    LeaveRepair,
+    /// Asks before `ResetPrefix`.
+    AskReset,
+    KeepPrefix,
+    ResetPrefix,
+    RestorePrefix,
+    OpenOldPrefix,
     ToggleFallback,
     ToggleOverlay,
     /// The next key is the new one for ffxivk's overlay.
@@ -106,6 +151,8 @@ pub enum Action {
     SaveAgain,
     OpenLog,
     OpenRendererLog,
+    OpenDalamudLog,
+    OpenDalamudLogs,
     Help,
     MogStation,
     Lodestone,
@@ -127,6 +174,8 @@ pub enum List {
     Methods,
     /// Its last line is "Get more versions…".
     Protons,
+    /// Its first line is the desktop's.
+    Languages,
 }
 
 impl List {
@@ -135,6 +184,7 @@ impl List {
         match self {
             Self::Methods => "method",
             Self::Protons => "proton",
+            Self::Languages => "language",
         }
     }
 }
@@ -148,24 +198,27 @@ pub enum Tab {
     Plugins,
     Game,
     Appearance,
+    Troubleshoot,
 }
 
 impl Tab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Graphics,
         Self::Performance,
         Self::Plugins,
         Self::Game,
         Self::Appearance,
+        Self::Troubleshoot,
     ];
 
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> SharedString {
         match self {
-            Self::Graphics => "Graphics",
-            Self::Performance => "Performance",
-            Self::Plugins => "Plugins",
-            Self::Game => "Game",
-            Self::Appearance => "Appearance",
+            Self::Graphics => t!("tab-graphics"),
+            Self::Performance => t!("tab-performance"),
+            Self::Plugins => t!("tab-plugins"),
+            Self::Game => t!("tab-game"),
+            Self::Appearance => t!("tab-appearance"),
+            Self::Troubleshoot => t!("tab-troubleshoot"),
         }
     }
 }
@@ -181,8 +234,8 @@ pub enum Game {
 /// Shown in place of the form from the main button until the game runs.
 #[derive(Clone, Default)]
 pub struct Work {
-    pub title: &'static str,
-    pub note: &'static str,
+    pub title: SharedString,
+    pub note: SharedString,
     pub can_cancel: bool,
     /// The game's files are being written, and stopping is not safe.
     pub patching: bool,
@@ -222,7 +275,7 @@ pub struct Background {
     pub changes: usize,
     fading: Option<Task<()>>,
     /// Said in the settings and in the picker.
-    pub note: Option<&'static str>,
+    pub note: Option<Note>,
     pub pictures: art::Pictures,
     /// Pictures are being downloaded.
     fetching: bool,
@@ -252,10 +305,19 @@ pub struct Picker {
     closing: Option<Task<()>>,
 }
 
+/// An environment variable in the settings, while it is being typed.
+pub struct VariableRow {
+    /// Stays the same when a row above it is removed.
+    pub id: usize,
+    pub name: Entity<TextInput>,
+    pub value: Entity<TextInput>,
+    _inputs: [Subscription; 2],
+}
+
 pub struct Launcher {
     /// Holds the focus while no control has it, so that keys still work.
     pub root: FocusHandle,
-    handles: HashMap<&'static str, FocusHandle>,
+    handles: HashMap<ElementId, FocusHandle>,
     pub drag_start: Option<gpui::Point<gpui::Pixels>>,
     pub scroll: ScrollHandle,
     /// Tab moved the focus, and what has it now still has to come into view.
@@ -269,6 +331,15 @@ pub struct Launcher {
     pub game: Game,
     /// None until the first look.
     pub protons: Option<Vec<Proton>>,
+    /// Gets more of them. None: it is not installed.
+    pub proton_plus: Option<menu_entry::Program>,
+    /// The prefix before the last reset.
+    pub old_prefix: Option<prefix::Old>,
+    is_changing_prefix: bool,
+    /// In the order of the settings file.
+    pub variables: Vec<VariableRow>,
+    /// The number of the next row.
+    next_variable: usize,
     pub renderer: Option<renderer::State>,
     /// The renderer's files were looked at again on request, and nothing changed.
     pub renderer_checked: bool,
@@ -296,12 +367,16 @@ pub struct Launcher {
     pub tab: Tab,
     /// The menu that is open, and its marked line.
     pub menu: Option<(List, usize)>,
+    /// The question before the prefix is reset is open.
+    pub asks_reset: bool,
     pub id: Entity<TextInput>,
     pub password: Entity<TextInput>,
     pub otp: Entity<TextInput>,
     pub remember: bool,
     /// The sign-in form is open although an account is remembered.
     pub switching: bool,
+    /// The main button repairs the game's files and does not start the game.
+    pub repairing: bool,
     /// The typed password was wrong, so its field comes first.
     retype: bool,
     /// Enter is held down since it was used to log in. Repeats of the key must not log in again.
@@ -348,6 +423,8 @@ struct Found {
     game_dir: Option<PathBuf>,
     is_game: bool,
     protons: Vec<Proton>,
+    proton_plus: Option<menu_entry::Program>,
+    old_prefix: Option<prefix::Old>,
     mangohud: bool,
     game_performance: bool,
     overlay_key: String,
@@ -362,18 +439,15 @@ fn look(settings: &Settings) -> Found {
         is_game: game_dir.as_deref().is_some_and(xivlauncher::is_game_dir),
         game_dir,
         protons: proton::installed(),
-        mangohud: is_installed("mangohud"),
-        game_performance: is_installed("game-performance"),
+        proton_plus: menu_entry::find(PROTON_PLUS_ENTRY),
+        old_prefix: prefix::old(&prefix::dir(&settings.variables)),
+        mangohud: menu_entry::is_installed("mangohud"),
+        game_performance: menu_entry::is_installed("game-performance"),
         overlay_key: overlay::key(),
         methods: methods::all(),
         choices: overlay::choices(),
         defaults,
     }
-}
-
-fn is_installed(program: &str) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(program).is_file())
 }
 
 /// The folder itself, or the one around or inside it that people choose by mistake.
@@ -390,9 +464,9 @@ fn game_folder(chosen: &Path) -> Option<PathBuf> {
 
 impl Launcher {
     fn new(cx: &mut Context<Self>) -> Self {
-        let id = cx.new(|cx| TextInput::new(Kind::Plain, "Square Enix ID", cx));
-        let password = cx.new(|cx| TextInput::new(Kind::Secret, "Password", cx));
-        let otp = cx.new(|cx| TextInput::new(Kind::Digits(6), "One-time password", cx));
+        let id = cx.new(|cx| TextInput::new(Kind::Plain, || t!("login-id"), cx));
+        let password = cx.new(|cx| TextInput::new(Kind::Secret, || t!("login-password"), cx));
+        let otp = cx.new(|cx| TextInput::new(Kind::Digits(6), || t!("login-otp"), cx));
         let inputs = [&id, &password, &otp].map(|input| {
             cx.subscribe(input, |this, _, event, cx| match event {
                 InputEvent::Submitted => {
@@ -416,6 +490,11 @@ impl Launcher {
             game_dir: None,
             game: Game::Looking,
             protons: None,
+            proton_plus: None,
+            old_prefix: None,
+            is_changing_prefix: false,
+            variables: Vec::new(),
+            next_variable: 0,
             renderer: None,
             renderer_checked: false,
             renderer_looking: false,
@@ -432,11 +511,13 @@ impl Launcher {
             page: Page::Login,
             tab: Tab::default(),
             menu: None,
+            asks_reset: false,
             id,
             password,
             otp,
             remember: true,
             switching: false,
+            repairing: false,
             retype: false,
             enter_down: false,
             enter_released: None,
@@ -559,6 +640,9 @@ impl Launcher {
         if self.game == Game::Missing {
             return Some(words::no_game());
         }
+        if self.repairing {
+            return Some(words::repair());
+        }
         if self.protons.as_ref().is_some_and(Vec::is_empty) {
             return Some(words::no_proton());
         }
@@ -571,20 +655,22 @@ impl Launcher {
         if let Some(renderer::State::Unsupported { game_version }) = &self.renderer
             && !self.fallback()
         {
+            let (folder, version) = (self.renderer_dir(), game_version.as_str());
             let text = if self.renderer_checked {
-                format!(
-                    "Nothing newer is in {}. Until then, DXVK draws version {game_version}.",
-                    self.renderer_dir()
+                t!(
+                    "notice-using-dxvk-still",
+                    folder = folder,
+                    version = version
                 )
             } else {
-                format!(
-                    "ffxivk can’t draw version {game_version} yet, so DXVK does. The files of a \
-                     newer ffxivk go into {}.",
-                    self.renderer_dir()
+                t!(
+                    "notice-using-dxvk-about",
+                    folder = folder,
+                    version = version
                 )
             };
             return Some(
-                Notice::new("Using DXVK for now", text)
+                Notice::new(t!("notice-using-dxvk"), text)
                     .link(self.look_again_title(), Action::CheckRenderer),
             );
         }
@@ -592,29 +678,29 @@ impl Launcher {
     }
 
     /// The button that looks at the renderer's files.
-    pub fn look_again_title(&self) -> &'static str {
+    pub fn look_again_title(&self) -> SharedString {
         if self.renderer_looking {
-            "Looking…"
+            t!("looking")
         } else {
-            "Look again"
+            t!("notice-look-again")
         }
     }
 
     pub fn save_notice(&self) -> Option<Notice> {
         self.save_error.as_ref().map(|reason| {
             Notice::new(
-                "Your settings couldn’t be saved",
-                format!("They only count until you close the launcher. {reason}"),
+                t!("notice-settings-not-saved"),
+                t!("notice-settings-not-saved-about", reason = reason.as_str()),
             )
-            .link("Try again", Action::SaveAgain)
+            .link(t!("try-again"), Action::SaveAgain)
         })
     }
 
     // Focus.
 
-    pub fn handle(&mut self, id: &'static str, cx: &mut Context<Self>) -> FocusHandle {
+    pub fn handle(&mut self, id: impl Into<ElementId>, cx: &mut Context<Self>) -> FocusHandle {
         self.handles
-            .entry(id)
+            .entry(id.into())
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone()
     }
@@ -650,7 +736,23 @@ impl Launcher {
         });
     }
 
+    /// Puts the focus there, from where the window is not at hand.
+    fn focus_on(&self, handle: FocusHandle, cx: &mut Context<Self>) {
+        let Some(window) = self.window else { return };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| window.focus(&handle, cx));
+        });
+    }
+
     pub fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asks_reset {
+            // Nothing else can be used while it is open, and it has two buttons.
+            let (keep, reset) = (self.handle("reset-no", cx), self.handle("reset-yes", cx));
+            let next = if keep.is_focused(window) { reset } else { keep };
+            window.focus(&next, cx);
+            cx.notify();
+            return;
+        }
         if self.menu.is_some() {
             self.act(Action::CloseMenu, window, cx);
             return;
@@ -673,7 +775,9 @@ impl Launcher {
     }
 
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.is_some() {
+        if self.asks_reset {
+            self.act(Action::KeepPrefix, window, cx);
+        } else if self.menu.is_some() {
             self.act(Action::CloseMenu, window, cx);
         } else if self.asked_key.is_some() {
             self.act(Action::KeepKey, window, cx);
@@ -681,6 +785,8 @@ impl Launcher {
             self.act(Action::ClosePicker, window, cx);
         } else if self.page == Page::Settings {
             self.act(Action::CloseSettings, window, cx);
+        } else if self.work.is_none() && self.repairing {
+            self.act(Action::LeaveRepair, window, cx);
         } else if self.work.is_none() && self.switching && self.settings.account.is_some() {
             self.act(Action::KnownAccount, window, cx);
         }
@@ -707,6 +813,7 @@ impl Launcher {
         match list {
             List::Methods => self.methods().count(),
             List::Protons => self.protons.as_ref().map_or(0, Vec::len) + 1,
+            List::Languages => text::LANGUAGES.len() + 1,
         }
     }
 
@@ -716,6 +823,7 @@ impl Launcher {
             List::Methods => Action::PickMethod(at),
             List::Protons if at + 1 == self.lines(list) => Action::MoreProtons,
             List::Protons => Action::PickProton(at),
+            List::Languages => Action::PickLanguage(at),
         }
     }
 
@@ -771,8 +879,7 @@ impl Launcher {
                     Err(error) => Some(error),
                 };
                 if let Some(error) = error {
-                    let title = "The overlay key couldn’t be saved";
-                    this.tell(Notice::new(title, reason(&error)), cx);
+                    this.tell(Notice::new(t!("notice-key-not-saved"), reason(&error)), cx);
                 }
                 cx.notify();
             });
@@ -799,7 +906,7 @@ impl Launcher {
     }
 
     fn picker_has_keys(&self, window: &Window) -> bool {
-        let list = self.handles.get("backgrounds");
+        let list = self.handles.get(&"backgrounds".into());
         self.picker.open.is_some() && list.is_some_and(|list| list.is_focused(window))
     }
 
@@ -899,6 +1006,7 @@ impl Launcher {
             Action::CloseSettings => {
                 self.page = Page::Login;
                 self.menu = None;
+                self.asks_reset = false;
                 self.focus_first(window, cx);
             }
             Action::OpenMenu(list) => {
@@ -913,6 +1021,7 @@ impl Launcher {
                         let at = protons.iter().position(|one| Some(one) == chosen);
                         (at, protons.len())
                     }
+                    List::Languages => (Some(self.language_line()), 0),
                 };
                 self.menu = Some((list, at.unwrap_or(usual)));
                 self.menu_scroll.scroll_to_item(at.unwrap_or(0));
@@ -932,7 +1041,84 @@ impl Launcher {
                 if self.menu.is_some() {
                     self.close_menu(window, cx);
                 }
-                self.open(PROTON_PLUS, cx);
+                self.more_protons(cx);
+            }
+            Action::PickLanguage(index) => {
+                self.close_menu(window, cx);
+                let chosen = index.checked_sub(1).and_then(|at| text::LANGUAGES.get(at));
+                let language = chosen.map(|(language, _)| language.clone());
+                text::choose(language.as_deref());
+                self.settings_notice = None;
+                self.check_variables(cx);
+                self.change(cx, |settings| settings.language = language);
+                // Some of what it found has texts, too.
+                self.look_again(false, cx);
+            }
+            Action::AddVariable => {
+                // One empty row is enough.
+                let is_empty = |row: &&VariableRow| row.name.read(cx).text().is_empty();
+                let empty = self.variables.last().filter(is_empty);
+                let name = match empty {
+                    Some(row) => row.name.clone(),
+                    None => self.add_variable(Variable::default(), cx),
+                };
+                window.focus(&name.focus_handle(cx), cx);
+                self.reveal.set(true);
+            }
+            Action::RemoveVariable(id) => {
+                let Some(at) = self.variables.iter().position(|row| row.id == id) else {
+                    return;
+                };
+                self.variables.remove(at);
+                self.keep_variables(cx);
+                // Its button is gone now.
+                let next = self.variables.get(at).map(|row| row.id);
+                let next = match next {
+                    Some(id) => self.handle(("variable-remove", id), cx),
+                    None => self.handle("variables-add", cx),
+                };
+                window.focus(&next, cx);
+            }
+            Action::AskRepair => {
+                self.repairing = true;
+                self.notice = None;
+                self.page = Page::Login;
+                self.focus_first(window, cx);
+            }
+            Action::LeaveRepair => {
+                self.repairing = false;
+                self.notice = None;
+                self.focus_first(window, cx);
+            }
+            Action::AskReset => {
+                self.asks_reset = true;
+                // Enter still held down from the button must not reset anything.
+                let keep = self.handle("reset-no", cx);
+                window.focus(&keep, cx);
+            }
+            Action::KeepPrefix => self.close_question(window, cx),
+            Action::ResetPrefix => {
+                self.close_question(window, cx);
+                self.change_prefix(prefix::reset, cx, || {
+                    Notice::good(t!("notice-prefix-reset"), t!("notice-prefix-reset-about"))
+                });
+            }
+            Action::RestorePrefix => {
+                if let Some(old) = self.old_prefix.clone() {
+                    self.change_prefix(
+                        move |dir| prefix::restore(dir, &old.dir),
+                        cx,
+                        || {
+                            let title = t!("notice-prefix-restored");
+                            Notice::good(title, t!("notice-prefix-restored-about"))
+                        },
+                    );
+                }
+            }
+            Action::OpenOldPrefix => {
+                if let Some(old) = self.old_prefix.as_ref().filter(|_| !self.demo) {
+                    cx.open_with_system(&old.dir);
+                }
             }
             Action::ToggleFallback => {
                 if let Some(work) = &mut self.work {
@@ -1060,6 +1246,8 @@ impl Launcher {
             Action::SaveAgain => self.save(cx),
             Action::OpenLog => self.open_log(session::log_file(), cx),
             Action::OpenRendererLog => self.open_log(renderer::log_file(), cx),
+            Action::OpenDalamudLog => self.open_log(xivlauncher::logs().join("dalamud.log"), cx),
+            Action::OpenDalamudLogs => self.open_log(xivlauncher::logs(), cx),
             Action::Help => self.open(HELP, cx),
             Action::MogStation => self.open(MOG_STATION, cx),
             Action::Lodestone => self.open(LODESTONE, cx),
@@ -1084,6 +1272,158 @@ impl Launcher {
         }
     }
 
+    /// The line of the menu with the language that the player chose.
+    pub fn language_line(&self) -> usize {
+        let chosen = self.settings.language.as_ref();
+        let mut all = text::LANGUAGES.iter();
+        let at = all.position(|(language, _)| Some(language) == chosen);
+        at.map_or(0, |at| at + 1)
+    }
+
+    /// Opens ProtonPlus, or its page if it is not installed. What it installs is there when this window has the focus again.
+    fn more_protons(&mut self, cx: &mut Context<Self>) {
+        let Some(program) = self.proton_plus.clone().filter(|_| !self.demo) else {
+            self.open(PROTON_PLUS, cx);
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = aside(move || program.start()).await.flatten() {
+                eprintln!("ProtonPlus: {error:#}");
+                let _ = this.update(cx, |this, cx| this.open(PROTON_PLUS, cx));
+            }
+        })
+        .detach();
+    }
+
+    // The Proton prefix.
+
+    fn close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asks_reset = false;
+        let button = self.handle("prefix-reset", cx);
+        window.focus(&button, cx);
+    }
+
+    fn change_prefix(
+        &mut self,
+        change: impl FnOnce(&Path) -> Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+        done: fn() -> Notice,
+    ) {
+        // Not while the helper or the game uses it.
+        if self.is_changing_prefix || self.work.is_some() || self.demo {
+            return;
+        }
+        self.is_changing_prefix = true;
+        let dir = prefix::dir(&self.settings.variables);
+        cx.spawn(async move |this, cx| {
+            let result = aside(move || change(&dir)).await.flatten();
+            let _ = this.update(cx, |this, cx| {
+                this.is_changing_prefix = false;
+                let notice = match result {
+                    Ok(()) => done(),
+                    Err(error) => {
+                        let text = if error.is::<prefix::InUse>() {
+                            t!("notice-prefix-in-use")
+                        } else {
+                            reason(&error).into()
+                        };
+                        Notice::new(t!("notice-prefix-failed"), text)
+                    }
+                };
+                this.tell(notice, cx);
+                this.look_again(false, cx);
+            });
+        })
+        .detach();
+    }
+
+    // Environment variables.
+
+    /// Adds a row, and returns its field for the name.
+    pub fn add_variable(&mut self, one: Variable, cx: &mut Context<Self>) -> Entity<TextInput> {
+        let id = self.next_variable;
+        self.next_variable += 1;
+        let name = cx.new(|cx| TextInput::small(|| t!("variables-name"), one.name, cx));
+        let value = cx.new(|cx| TextInput::small(|| t!("variables-value"), one.value, cx));
+        let inputs = [
+            cx.subscribe(&name, move |this, _, event, cx| match event {
+                InputEvent::Changed => {
+                    this.split_variable(id, cx);
+                    this.keep_variables(cx);
+                }
+                InputEvent::Submitted => {
+                    let row = this.variables.iter().find(|row| row.id == id);
+                    if let Some(value) = row.map(|row| row.value.focus_handle(cx)) {
+                        this.focus_on(value, cx);
+                    }
+                }
+            }),
+            cx.subscribe(&value, |this, _, event, cx| match event {
+                InputEvent::Changed => this.keep_variables(cx),
+                InputEvent::Submitted => {
+                    let button = this.handle("variables-add", cx);
+                    this.focus_on(button, cx);
+                }
+            }),
+        ];
+        self.variables.push(VariableRow {
+            id,
+            name: name.clone(),
+            value,
+            _inputs: inputs,
+        });
+        cx.notify();
+        name
+    }
+
+    /// Somebody can paste `NAME=value`, as it is written everywhere, into the field for the name.
+    fn split_variable(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.variables.iter().find(|row| row.id == id) else {
+            return;
+        };
+        let text = row.name.read(cx).text().to_owned();
+        let Some((name, value)) = text.split_once('=') else {
+            return;
+        };
+        let value = value.trim();
+        let quoted = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+        let value = quoted.unwrap_or(value).to_owned();
+        let name = name.trim().to_owned();
+        row.name.update(cx, |field, cx| field.set_text(name, cx));
+        if !value.is_empty() {
+            row.value.update(cx, |field, cx| field.set_text(value, cx));
+        }
+        self.focus_on(row.value.focus_handle(cx), cx);
+    }
+
+    /// Takes over what is in the rows.
+    fn keep_variables(&mut self, cx: &mut Context<Self>) {
+        let all = self.check_variables(cx);
+        let all = all.into_iter().filter(|one| *one != Variable::default());
+        let all = all.collect();
+        self.change(cx, |settings| settings.variables = all);
+    }
+
+    /// Says at each row if it does nothing, and why. Returns what is in the rows.
+    pub fn check_variables(&mut self, cx: &mut Context<Self>) -> Vec<Variable> {
+        let read = |row: &VariableRow| Variable {
+            name: row.name.read(cx).text().trim().to_owned(),
+            value: row.value.read(cx).text().to_owned(),
+        };
+        let all: Vec<_> = self.variables.iter().map(read).collect();
+        for (at, row) in self.variables.iter().enumerate() {
+            let problem = variables::trouble(&all, at).map(|trouble| match trouble {
+                Trouble::BadName => t!("variables-bad-name"),
+                Trouble::Twice => t!("variables-twice"),
+                Trouble::Ours => t!("variables-ours"),
+                Trouble::BadOverrides => t!("variables-bad-overrides"),
+            });
+            row.name
+                .update(cx, |field, cx| field.set_problem(problem, cx));
+        }
+        all
+    }
+
     fn open(&self, address: &str, cx: &mut Context<Self>) {
         if !self.demo {
             cx.open_url(address);
@@ -1102,19 +1442,22 @@ impl Launcher {
         cx.notify();
     }
 
+    /// A file, or the folder with several.
     fn open_log(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.demo {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let found = aside(move || Some(path).filter(|log| log.is_file())).await;
+            let found = aside(move || Some(path).filter(|log| log.exists())).await;
             let _ = this.update(cx, |this, cx| match found {
-                Ok(Some(log)) => cx.open_with_system(&log),
+                Ok(Some(log)) => {
+                    // Perhaps it says that there is no log.
+                    this.settings_notice = None;
+                    cx.open_with_system(&log);
+                    cx.notify();
+                }
                 _ => this.tell(
-                    Notice::new(
-                        "There is no log yet",
-                        "It is written when you log in and play.",
-                    ),
+                    Notice::new(t!("notice-no-log"), t!("notice-no-log-about")),
                     cx,
                 ),
             });
@@ -1160,7 +1503,7 @@ impl Launcher {
                         Err(error) => {
                             // What the player changed meanwhile stays, and is saved next.
                             this.choices = this.choices.clone().without(before, now);
-                            let title = "This setting couldn’t be saved";
+                            let title = t!("notice-setting-not-saved");
                             this.tell(Notice::new(title, reason(&error)), cx);
                             cx.notify();
                         }
@@ -1215,7 +1558,7 @@ impl Launcher {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Use this folder".into()),
+            prompt: Some(t!("game-folder-choose")),
         });
         cx.spawn(async move |this, cx| {
             let chosen = match chosen.await {
@@ -1224,11 +1567,7 @@ impl Launcher {
                 Ok(Err(_)) | Err(_) => {
                     let _ = this.update(cx, |this, cx| {
                         this.tell(
-                            Notice::new(
-                                "The folder window didn’t open",
-                                "Your desktop needs a file chooser portal, such as \
-                                 xdg-desktop-portal-kde or -gtk.",
-                            ),
+                            Notice::new(t!("notice-no-chooser"), t!("notice-no-chooser-about")),
                             cx,
                         );
                     });
@@ -1269,6 +1608,8 @@ impl Launcher {
                 this.defaults = found.defaults;
                 this.game_dir = found.game_dir;
                 this.protons = Some(found.protons);
+                this.proton_plus = found.proton_plus;
+                this.old_prefix = found.old_prefix;
                 this.mangohud = found.mangohud;
                 if this.choices_turn == turn && !this.is_writing_choices {
                     this.overlay_key = found.overlay_key;
@@ -1376,8 +1717,8 @@ impl Launcher {
         let known = self.known().map(str::to_owned);
         if known.is_none() {
             let missing = [
-                (&self.id, "Enter your Square Enix ID"),
-                (&self.password, "Enter your password"),
+                (&self.id, t!("login-id-missing")),
+                (&self.password, t!("login-password-missing")),
             ]
             .map(|(field, problem)| {
                 let empty = field.read(cx).text().trim().is_empty();
@@ -1398,9 +1739,15 @@ impl Launcher {
             self.notice = None;
             return;
         };
-        let Some(Proton { dir, name, .. }) = self.proton().cloned() else {
-            self.notice = None;
-            return;
+        let is_repair = self.repairing;
+        let (dir, name) = match self.proton().cloned() {
+            Some(Proton { dir, name, .. }) if !is_repair => (dir, name),
+            // It only works on files.
+            _ if is_repair => Default::default(),
+            _ => {
+                self.notice = None;
+                return;
+            }
         };
         let play = session::Play {
             game_dir,
@@ -1417,6 +1764,7 @@ impl Launcher {
             overlay: self.shows_mangohud(fallback),
             game_performance: self.game_performance(),
             dalamud: self.dalamud(),
+            is_repair,
         };
         self.retype = false;
         // It is valid once.
@@ -1426,7 +1774,7 @@ impl Launcher {
         self.notice = None;
         self.page = Page::Login;
         self.work = Some(Work {
-            title: "Getting ready",
+            title: t!("work-preparing"),
             can_cancel: true,
             fallback,
             proton: name,
@@ -1451,7 +1799,7 @@ impl Launcher {
     ) {
         if known {
             this.update(cx, |this, cx| {
-                this.set_work("Getting your password", "From your password wallet", cx);
+                this.set_work(t!("work-password"), t!("work-password-about"), cx);
             });
             let id = play.id.clone();
             match aside(move || secrets::load(&id)).await.flatten() {
@@ -1469,11 +1817,18 @@ impl Launcher {
                     return;
                 }
             }
-            this.update(cx, |this, cx| this.set_work("Getting ready", "", cx));
+            this.update(cx, |this, cx| {
+                this.set_work(t!("work-preparing"), SharedString::default(), cx);
+            });
         }
 
         let game_dir = play.game_dir.clone();
-        let (otp_given, steam) = (!play.otp.0.is_empty(), play.steam);
+        let attempt = words::Attempt {
+            with_otp: !play.otp.0.is_empty(),
+            through_steam: play.steam,
+            is_repair: play.is_repair,
+            by_ffxivk: false,
+        };
         let (id, password) = (play.id.clone(), play.password.clone());
         let started = aside(move || Session::play(&play)).await.flatten();
         let events = match started {
@@ -1484,10 +1839,7 @@ impl Launcher {
             }),
             Err(error) => {
                 eprintln!("{error:#}");
-                let notice = Notice::new(
-                    "The login helper didn’t start",
-                    "The program ffxivk-session is missing or broken. Install the launcher again.",
-                );
+                let notice = Notice::new(t!("notice-no-helper"), t!("notice-no-helper-about"));
                 this.update(cx, |this, cx| this.stop(Some(notice), cx));
                 return;
             }
@@ -1537,8 +1889,8 @@ impl Launcher {
                     }
                     Err(error) => {
                         let notice = Notice::new(
-                            "The game folder couldn’t be changed",
-                            format!("ffxivk’s files go beside the game. {}", reason(&error)),
+                            t!("notice-folder-unchanged"),
+                            t!("notice-folder-unchanged-about", reason = reason(&error)),
                         );
                         // This also stops the helper.
                         this.update(cx, |this, cx| this.stop(Some(notice), cx));
@@ -1564,6 +1916,14 @@ impl Launcher {
                     });
                     return;
                 }
+                Event::Repaired { files } => {
+                    this.update(cx, |this, cx| {
+                        this.repairing = false;
+                        this.stop(Some(words::repaired(files)), cx);
+                        this.look_again(true, cx);
+                    });
+                    return;
+                }
                 Event::Error { code, message } => {
                     eprintln!("The login helper stopped: {message}");
                     this.update(cx, |this, cx| {
@@ -1572,7 +1932,20 @@ impl Launcher {
                             cx.quit();
                             return;
                         }
-                        let notice = words::error(code, otp_given, steam, by_ffxivk);
+                        let notice = words::error(
+                            code,
+                            words::Attempt {
+                                by_ffxivk,
+                                ..attempt
+                            },
+                        );
+                        // Trying the same again only makes sense after some errors.
+                        this.repairing &= !matches!(
+                            code,
+                            session::ErrorCode::Cancelled
+                                | session::ErrorCode::FilesDamaged
+                                | session::ErrorCode::RepairUnsupported
+                        );
                         this.retype = code == session::ErrorCode::WrongCredentials;
                         match (notice, credentials.take()) {
                             // The saved password is wrong, so it has to be typed.
@@ -1597,8 +1970,8 @@ impl Launcher {
         game_dir: PathBuf,
         cx: &mut gpui::AsyncApp,
     ) -> Result<Option<renderer::Prepared>> {
-        let (renderer_dir, fallback, wanted, fast, names) = this.update(cx, |this, cx| {
-            this.set_work("Starting the game", "", cx);
+        let (renderer_dir, fallback, wanted, fast, names, own) = this.update(cx, |this, cx| {
+            this.set_work(t!("work-starting"), SharedString::default(), cx);
             let settings = &this.settings;
             let work = this.work.as_ref();
             (
@@ -1611,6 +1984,7 @@ impl Launcher {
                 },
                 work.and_then(|work| work.fast_plugins),
                 work.is_some_and(|work| work.plugin_names),
+                variables::usable(&settings.variables),
             )
         });
         let mut prepared =
@@ -1629,7 +2003,7 @@ impl Launcher {
         this.update(cx, |this, cx| {
             this.renderer = Some(prepared.state.clone());
             if let Some(session) = &this.session {
-                session.start_game(&prepared.environment);
+                session.start_game(&prepared.environment, &own);
             }
             cx.notify();
         });
@@ -1659,10 +2033,14 @@ impl Launcher {
     /// A wallet warning and a renderer warning can arrive in either order.
     fn running_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
         if let Some(work) = &mut self.work {
-            work.title = "The game is running";
+            work.title = t!("work-running");
             if let Some(previous) = &mut work.notice {
-                previous.text =
-                    format!("{} {}. {}", previous.text, notice.title, notice.text).into();
+                previous.text = t!(
+                    "notice-both",
+                    first = previous.text.as_str(),
+                    title = notice.title.as_str(),
+                    text = notice.text.as_str(),
+                );
                 previous.links.extend(notice.links);
             } else {
                 work.notice = Some(notice);
@@ -1683,7 +2061,7 @@ impl Launcher {
     ) {
         let (remember, remembered) = this.update(cx, |this, cx| {
             this.running = true;
-            this.set_work("Starting the game", "", cx);
+            this.set_work(t!("work-starting"), SharedString::default(), cx);
             if let Some(work) = &mut this.work {
                 work.can_cancel = false;
             }
@@ -1732,25 +2110,20 @@ impl Launcher {
                         this.password.update(cx, |field, cx| field.set_text("", cx));
                     });
                     match (saved, forgotten) {
-                        (Err(error), _) => Some(Notice::new(
-                            "Your settings couldn’t be saved",
-                            reason(&error),
-                        )),
+                        (Err(error), _) => {
+                            Some(Notice::new(t!("notice-settings-not-saved"), reason(&error)))
+                        }
                         (_, Err(_)) => Some(Notice::new(
-                            "The other account’s password is still saved",
-                            "It couldn’t be removed from your password wallet.",
+                            t!("notice-old-password-kept"),
+                            t!("notice-old-password-kept-about"),
                         )),
                         _ => None,
                     }
                 }
-                Err(_) if remember => Some(Notice::new(
-                    "Your password wasn’t saved",
-                    "Your password wallet didn’t open. You can play, but next time you need to \
-                     type it again.",
-                )),
+                Err(_) if remember => Some(words::password_not_saved()),
                 Err(_) => Some(Notice::new(
-                    "Your password is still saved",
-                    "Your password wallet didn’t open, so it couldn’t be removed.",
+                    t!("notice-password-kept"),
+                    t!("notice-password-kept-about"),
                 )),
             };
         }
@@ -1763,7 +2136,7 @@ impl Launcher {
         });
     }
 
-    fn set_work(&mut self, title: &'static str, note: &'static str, cx: &mut Context<Self>) {
+    fn set_work(&mut self, title: SharedString, note: SharedString, cx: &mut Context<Self>) {
         if let Some(work) = &mut self.work {
             work.title = title;
             work.note = note;
@@ -1784,6 +2157,7 @@ impl Launcher {
         } else {
             // Nothing has been sent yet.
             self.playing = None;
+            self.repairing = false;
             self.stop(None, cx);
         }
         cx.notify();
@@ -1931,7 +2305,7 @@ impl Launcher {
             cx.drop_image(older.image, None);
         }
         background.changes += 1;
-        if background.note == Some(LOADING) {
+        if background.note == Some(Note::Loading) {
             background.note = None;
         }
         background.fading = Some(cx.spawn(async move |this, cx| {
@@ -1954,7 +2328,7 @@ impl Launcher {
             let _ = this.update(cx, |this, cx| match read {
                 Ok(new) => this.show(new, cx),
                 Err(_) if this.background.fetching && this.settings.art == art => {
-                    this.background.note.get_or_insert(LOADING);
+                    this.background.note.get_or_insert(Note::Loading);
                     cx.notify();
                 }
                 Err(_) => {}
@@ -1992,9 +2366,9 @@ impl Launcher {
                 let background = &mut this.background;
                 background.fetching = false;
                 if !background.pictures.complete()
-                    && background.note.is_none_or(|note| note == LOADING)
+                    && background.note.is_none_or(|note| note == Note::Loading)
                 {
-                    background.note = Some("Some pictures couldn’t be downloaded");
+                    background.note = Some(Note::Incomplete);
                 }
                 cx.notify();
             });
@@ -2012,7 +2386,7 @@ impl Launcher {
             return;
         }
         if cx.reduce_motion() {
-            self.background.note = Some("Your desktop asks for less motion, so it stands still");
+            self.background.note = Some(Note::LessMotion);
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -2023,7 +2397,7 @@ impl Launcher {
             if can_play && video.is_none() && !stop.load(Ordering::Relaxed) {
                 let _ = this.update(cx, |this, cx| {
                     if !stop.load(Ordering::Relaxed) {
-                        this.background.note = Some("Downloading the animation…");
+                        this.background.note = Some(Note::LoadingAnimation);
                         cx.notify();
                     }
                 });
@@ -2044,8 +2418,8 @@ impl Launcher {
                     return;
                 }
                 this.background.note = match (can_play, &video) {
-                    (false, _) => Some("The animation needs ffmpeg to play"),
-                    (true, None) => Some("The animation couldn’t be downloaded"),
+                    (false, _) => Some(Note::NeedsFfmpeg),
+                    (true, None) => Some(Note::NoAnimation),
                     (true, Some(_)) => None,
                 };
                 if let Some(first) = first {
@@ -2106,7 +2480,7 @@ impl Launcher {
             if decoder.await.flatten().is_err() {
                 let _ = this.update(cx, |this, cx| {
                     this.stop_art();
-                    this.background.note = Some("The animation can’t be played");
+                    this.background.note = Some(Note::BrokenAnimation);
                     cx.notify();
                 });
             }
@@ -2122,9 +2496,9 @@ fn reason(error: &anyhow::Error) -> String {
         .find_map(|cause| cause.downcast_ref::<std::io::Error>())
         .map(std::io::Error::kind);
     match kind {
-        Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => "The disk is full.".into(),
-        Some(ErrorKind::PermissionDenied) => "The launcher may not write there.".into(),
-        Some(ErrorKind::ReadOnlyFilesystem) => "The disk is read-only.".into(),
+        Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => t!("reason-disk-full").into(),
+        Some(ErrorKind::PermissionDenied) => t!("reason-not-allowed").into(),
+        Some(ErrorKind::ReadOnlyFilesystem) => t!("reason-read-only").into(),
         _ => {
             let text = error.to_string();
             let text = text.trim_end_matches('.');
@@ -2143,6 +2517,8 @@ pub fn start(cx: &mut App) {
     if let Err(error) = cx.text_system().add_fonts(ui::fonts()) {
         eprintln!("The launcher's font cannot be used: {error:#}");
     }
+    // Until the settings say something else.
+    text::choose(None);
     let launcher = cx.new(Launcher::new);
     let this = launcher.clone();
     // The program ends with its window, unless it waits for the game.
@@ -2166,6 +2542,13 @@ pub fn start(cx: &mut App) {
         // The first picture needs the settings: which artwork, and whether an account is known.
         let settings = aside(settings::load).await.unwrap_or_default();
         this.update(cx, |this, cx| {
+            if settings.language.is_some() {
+                text::choose(settings.language.as_deref());
+            }
+            for variable in settings.variables.clone() {
+                this.add_variable(variable, cx);
+            }
+            this.check_variables(cx);
             this.settings = settings;
             this.look_again(true, cx);
             this.look_at_motion(cx);

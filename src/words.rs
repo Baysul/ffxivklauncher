@@ -1,8 +1,9 @@
-//! The texts for what can go wrong, and for the steps between the main button and the game.
+//! The notices for what can go wrong, and the steps between the main button and the game.
 //! On the sign-in form there is room for three lines of about 40 letters.
 use crate::app::{Action, Tab};
 use crate::renderer::Problem;
 use crate::session::{ErrorCode, Step};
+use crate::text::t;
 use gpui::SharedString;
 
 /// The box above the fields: what happened, what to do, and links that do it.
@@ -10,7 +11,9 @@ use gpui::SharedString;
 pub struct Notice {
     pub title: SharedString,
     pub text: SharedString,
-    pub links: Vec<(&'static str, Action)>,
+    pub links: Vec<(SharedString, Action)>,
+    /// It says that something worked.
+    pub is_good: bool,
 }
 
 impl Notice {
@@ -19,261 +22,265 @@ impl Notice {
             title: title.into(),
             text: text.into(),
             links: Vec::new(),
+            is_good: false,
         }
     }
 
-    pub fn link(mut self, title: &'static str, action: Action) -> Self {
+    pub fn good(title: SharedString, text: SharedString) -> Self {
+        Self {
+            is_good: true,
+            ..Self::new(title, text)
+        }
+    }
+
+    pub fn link(mut self, title: SharedString, action: Action) -> Self {
         self.links.push((title, action));
         self
     }
-}
 
-const LOG: (&str, Action) = ("Open log", Action::OpenLog);
+    fn log(self) -> Self {
+        self.link(t!("open-log"), Action::OpenLog)
+    }
+}
 
 /// Also shown by the desktop. Keep log contents and account details out of it.
 pub fn renderer_problem(problem: Problem) -> Notice {
     match problem {
         Problem::Missing => Notice::new(
-            "ffxivk is unavailable",
-            "The launcher couldn’t load ffxivk’s files. The game uses DXVK instead.",
+            t!("notice-renderer-missing"),
+            t!("notice-renderer-missing-about"),
         ),
         Problem::Unsupported => Notice::new(
-            "ffxivk needs an update",
-            "This build doesn’t support your game version. The game is running with DXVK.",
+            t!("notice-renderer-unsupported"),
+            t!("notice-renderer-unsupported-about"),
         ),
         Problem::Foreign => Notice::new(
-            "A file conflict blocked ffxivk",
-            "The launcher left the existing files in the game folder untouched.",
+            t!("notice-renderer-foreign"),
+            t!("notice-renderer-foreign-about"),
         ),
         Problem::HandedOff => Notice::new(
-            "ffxivk couldn’t start",
-            "The game switched to DXVK. See ffxivk.log for details.",
+            t!("notice-renderer-handed-off"),
+            t!("notice-renderer-handed-off-about"),
         )
-        .link("Open renderer log", Action::OpenRendererLog),
+        .link(t!("notice-renderer-log"), Action::OpenRendererLog),
         Problem::Unknown => Notice::new(
-            "Couldn’t confirm that ffxivk started",
-            "The game is running, but the launcher couldn’t tell which renderer it’s using.",
+            t!("notice-renderer-unknown"),
+            t!("notice-renderer-unknown-about"),
         ),
     }
 }
 
+/// What the player asked for when an error came.
+#[derive(Clone, Copy, Default)]
+pub struct Attempt {
+    pub with_otp: bool,
+    pub through_steam: bool,
+    pub by_ffxivk: bool,
+    pub is_repair: bool,
+}
+
 /// None: the player cancelled, which needs no words.
-pub fn error(code: ErrorCode, otp_given: bool, steam: bool, by_ffxivk: bool) -> Option<Notice> {
+pub fn error(code: ErrorCode, attempt: Attempt) -> Option<Notice> {
     let notice = match code {
         ErrorCode::Cancelled => return None,
         ErrorCode::WrongCredentials => Notice::new(
-            "Wrong ID or password",
-            "Check both and try again. Too many wrong tries lock the account for a while.",
+            t!("notice-wrong-credentials"),
+            t!("notice-wrong-credentials-about"),
         )
-        .link("Can’t log in?", Action::Help),
-        ErrorCode::WrongOtp if otp_given => Notice::new(
-            "Wrong one-time password",
-            "It is only valid for a short time. Enter the newest one from your app or token.",
-        ),
-        ErrorCode::WrongOtp => Notice::new(
-            "One-time password needed",
-            "This account uses one. Enter the newest one from your app or token.",
-        ),
-        ErrorCode::AccountLocked => Notice::new(
-            "Your account is locked",
-            "Square Enix does this after too many wrong tries. Wait a while, or change your password.",
-        )
-        .link("Can’t log in?", Action::Help),
-        ErrorCode::NoSubscription if steam => Notice::new(
-            "No active subscription",
-            "This account has no game time. If your game isn’t from Steam, turn off Steam in the settings.",
-        )
-        .link("Open Mog Station", Action::MogStation),
+        .link(t!("login-help"), Action::Help),
+        ErrorCode::WrongOtp if attempt.with_otp => {
+            Notice::new(t!("notice-wrong-otp"), t!("notice-wrong-otp-about"))
+        }
+        ErrorCode::WrongOtp => Notice::new(t!("notice-needs-otp"), t!("notice-needs-otp-about")),
+        ErrorCode::AccountLocked => Notice::new(t!("notice-locked"), t!("notice-locked-about"))
+            .link(t!("login-help"), Action::Help),
         ErrorCode::NoSubscription => Notice::new(
-            "No active subscription",
-            "This account has no game time. If your game is from Steam, turn on Steam in the settings.",
+            t!("notice-no-subscription"),
+            if attempt.through_steam {
+                t!("notice-no-subscription-steam")
+            } else {
+                t!("notice-no-subscription-other")
+            },
         )
-        .link("Open Mog Station", Action::MogStation),
-        ErrorCode::Terms => Notice::new(
-            "New terms of use",
-            "Accept them once in the official launcher, then try again here.",
-        ),
+        .link(t!("notice-mog-station"), Action::MogStation),
+        ErrorCode::Terms => Notice::new(t!("notice-terms"), t!("notice-terms-about")),
         ErrorCode::Maintenance => maintenance(),
-        ErrorCode::Network => Notice::new(
-            "Square Enix can’t be reached",
-            "Check your internet connection and try again.",
-        ),
+        ErrorCode::Network => Notice::new(t!("notice-network"), t!("notice-network-about")),
         ErrorCode::SteamNotRunning => Notice::new(
-            "Steam isn’t running",
-            "Your game belongs to a Steam account. Start Steam and log in there, then try again.",
+            t!("notice-steam-not-running"),
+            t!("notice-steam-not-running-about"),
         )
-        .link("Start Steam", Action::StartSteam),
+        .link(t!("notice-start-steam"), Action::StartSteam),
         ErrorCode::SteamWrongAccount => Notice::new(
-            "Another Steam account is in use",
-            "Switch Steam to the account that owns the game, then try again.",
+            t!("notice-steam-wrong-account"),
+            t!("notice-steam-wrong-account-about"),
         ),
         ErrorCode::SteamNotLinked => Notice::new(
-            "This ID isn’t linked to Steam",
-            "Link it once in the official launcher. If your game isn’t from Steam, turn off Steam.",
+            t!("notice-steam-not-linked"),
+            t!("notice-steam-not-linked-about"),
         )
-        .link("Open settings", Action::ShowSettings(Tab::Game)),
-        ErrorCode::GameOpen => Notice::new(
-            "The game’s files are in use",
-            "Close the game and other launchers for it first, then try again.",
-        ),
-        ErrorCode::NoSpace => Notice::new(
-            "Not enough disk space",
-            "The update doesn’t fit on the disk. Free some space, then try again.",
-        ),
+        .link(t!("open-settings"), Action::ShowSettings(Tab::Game)),
+        ErrorCode::GameOpen => Notice::new(t!("notice-game-open"), t!("notice-game-open-about")),
+        ErrorCode::NoSpace => Notice::new(t!("notice-no-space"), t!("notice-no-space-about")),
         ErrorCode::GameMissing => no_game(),
-        ErrorCode::FilesDamaged => Notice::new(
-            "Some game files are damaged",
-            "Repair them in XIVLauncher: right-click its login button and choose the repair.",
-        )
-        .link(LOG.0, LOG.1),
-        ErrorCode::PatchFailed => Notice::new(
-            "The update didn’t finish",
-            "Try again. If it stops at the same place, the log says why.",
-        )
-        .link(LOG.0, LOG.1),
+        // The repair has no list of the files in the folder "boot".
+        ErrorCode::FilesDamaged if attempt.is_repair => {
+            Notice::new(t!("notice-damaged-boot"), t!("notice-damaged-boot-about")).log()
+        }
+        ErrorCode::FilesDamaged => Notice::new(t!("notice-damaged"), t!("notice-damaged-about"))
+            .link(t!("notice-damaged-repair"), Action::AskRepair)
+            .log(),
+        ErrorCode::PatchFailed => {
+            Notice::new(t!("notice-patch-failed"), t!("notice-patch-failed-about")).log()
+        }
         ErrorCode::DalamudFailed => Notice::new(
-            "Dalamud couldn’t be prepared",
-            "It loads your plugins. Try again, or turn it off in the settings to play without them.",
+            t!("notice-dalamud-failed"),
+            t!("notice-dalamud-failed-about"),
         )
-        .link(LOG.0, LOG.1),
+        .log(),
         ErrorCode::ProtonMissing => Notice::new(
-            "This Proton can’t be used",
-            "It is gone or incomplete. Choose another version in the settings.",
+            t!("notice-proton-missing"),
+            t!("notice-proton-missing-about"),
         )
-        .link("Open settings", Action::ShowSettings(Tab::Game)),
+        .link(t!("open-settings"), Action::ShowSettings(Tab::Game)),
         ErrorCode::StartFailed => {
-            let notice = Notice::new(
-                "The game didn’t start",
-                "Try again. If it keeps failing, the log says why.",
-            )
-            .link(LOG.0, LOG.1);
-            if by_ffxivk {
-                notice.link("Play with DXVK", Action::PlayWithFallback)
+            let notice = Notice::new(t!("notice-start-failed"), t!("notice-log-says-why")).log();
+            if attempt.by_ffxivk {
+                notice.link(t!("notice-play-dxvk"), Action::PlayWithFallback)
             } else {
                 notice
             }
         }
-        ErrorCode::LoginChanged => Notice::new(
-            "Square Enix changed the login",
-            "Logins are off until XIVLauncher’s developers have checked it. Try again later.",
+        ErrorCode::LoginChanged => {
+            Notice::new(t!("notice-login-changed"), t!("notice-login-changed-about"))
+        }
+        ErrorCode::RepairFailed => {
+            Notice::new(t!("notice-repair-failed"), t!("notice-repair-failed-about")).log()
+        }
+        ErrorCode::RepairUnsupported => Notice::new(
+            t!("notice-repair-unsupported"),
+            t!("notice-repair-unsupported-about"),
         ),
-        ErrorCode::Internal => Notice::new(
-            "Something went wrong",
-            "Try again. If it keeps failing, the log says why.",
-        )
-        .link(LOG.0, LOG.1),
+        ErrorCode::Internal => Notice::new(t!("notice-internal"), t!("notice-log-says-why")).log(),
     };
     Some(notice)
 }
 
 pub fn maintenance() -> Notice {
-    Notice::new(
-        "The game is down for maintenance",
-        "Square Enix has closed the login. The Lodestone says when it opens again.",
-    )
-    .link("Open the Lodestone", Action::Lodestone)
+    Notice::new(t!("notice-maintenance"), t!("notice-maintenance-about"))
+        .link(t!("notice-lodestone"), Action::Lodestone)
 }
 
 pub fn no_game() -> Notice {
-    Notice::new(
-        "The game wasn’t found",
-        "Choose the folder that has “boot” and “game” in it.",
-    )
-    .link("Choose folder…", Action::ChooseFolder)
+    Notice::new(t!("notice-no-game"), t!("notice-no-game-about"))
+        .link(t!("notice-choose-folder"), Action::ChooseFolder)
 }
 
 pub fn not_a_game() -> Notice {
-    Notice::new(
-        "That isn’t the game’s folder",
-        "Choose the folder that has “boot” and “game” in it. Nothing was changed.",
-    )
-    .link("Choose again…", Action::ChooseFolder)
+    Notice::new(t!("notice-not-a-game"), t!("notice-not-a-game-about"))
+        .link(t!("notice-choose-again"), Action::ChooseFolder)
 }
 
 pub fn no_proton() -> Notice {
-    Notice::new(
-        "Proton isn’t installed",
-        "The game needs it to run on Linux. Install a version, then come back here.",
-    )
-    .link("Get Proton…", Action::MoreProtons)
+    Notice::new(t!("notice-no-proton"), t!("notice-no-proton-about"))
+        .link(t!("notice-get-proton"), Action::MoreProtons)
 }
 
 pub fn wallet_locked() -> Notice {
-    Notice::new(
-        "Your password wallet didn’t open",
-        "Unlock it and try again, or type your password.",
-    )
-    .link("Type the password", Action::TypePassword)
+    Notice::new(t!("notice-wallet-locked"), t!("notice-wallet-locked-about"))
+        .link(t!("notice-type-password"), Action::TypePassword)
 }
 
 pub fn password_missing() -> Notice {
     Notice::new(
-        "Your password isn’t saved",
-        "It isn’t in your password wallet anymore. Please type it again.",
+        t!("notice-password-missing"),
+        t!("notice-password-missing-about"),
     )
+}
+
+pub fn password_not_saved() -> Notice {
+    Notice::new(
+        t!("notice-password-not-saved"),
+        t!("notice-password-not-saved-about"),
+    )
+}
+
+/// Before the player logs in for a repair.
+pub fn repair() -> Notice {
+    Notice::new(t!("notice-repair"), t!("notice-repair-about"))
+        .link(t!("notice-repair-not"), Action::LeaveRepair)
+}
+
+pub fn repaired(files: u32) -> Notice {
+    if files == 0 {
+        Notice::good(t!("notice-repaired-none"), t!("notice-repaired-none-about"))
+    } else {
+        Notice::good(
+            t!("notice-repaired"),
+            t!("notice-repaired-about", files = files),
+        )
+    }
 }
 
 /// The game ended early or with an error.
 pub fn ended(code: i32, seconds: u64, by_ffxivk: bool) -> Notice {
-    let title = if seconds >= 60 {
-        "The game ended with an error"
-    } else {
-        "The game closed right away"
-    };
-    let text = match (seconds, code) {
-        (60.., _) => {
-            format!("It ended with error {code}. If that keeps happening, look at the log.")
-        }
-        (_, 0) => format!("It ran for {}. The log may say why.", for_seconds(seconds)),
-        _ => format!(
-            "It ran for {} and ended with error {code}. The log may say why.",
-            for_seconds(seconds)
+    let notice = match (seconds, code) {
+        (60.., _) => Notice::new(
+            t!("notice-ended-error"),
+            t!("notice-ended-error-about", code = code),
+        ),
+        (_, 0) => Notice::new(
+            t!("notice-ended-early"),
+            t!("notice-ended-early-about", seconds = seconds),
+        ),
+        _ => Notice::new(
+            t!("notice-ended-early"),
+            t!("notice-ended-early-error", seconds = seconds, code = code),
         ),
     };
-    let notice = Notice::new(title, text).link(LOG.0, LOG.1);
+    let notice = notice.log();
     if by_ffxivk {
-        notice.link("Play with DXVK", Action::PlayWithFallback)
+        notice.link(t!("notice-play-dxvk"), Action::PlayWithFallback)
     } else {
         notice
     }
 }
 
-fn for_seconds(seconds: u64) -> String {
-    match seconds {
-        1 => "1 second".into(),
-        _ => format!("{seconds} seconds"),
-    }
-}
-
 /// What a step is called, and a second line for some.
-pub fn step(step: Step) -> (&'static str, &'static str) {
+pub fn step(step: Step) -> (SharedString, SharedString) {
+    let none = SharedString::default;
     match step {
-        Step::BootCheck => ("Checking for updates", ""),
-        Step::PatchBoot => ("Updating the game", "The part that starts it"),
-        Step::Login => ("Logging in", ""),
-        Step::PatchGame => ("Updating the game", ""),
-        Step::Dalamud => ("Preparing Dalamud", "It loads your plugins"),
-        Step::Proton => ("Starting the game", "Preparing Proton"),
-        Step::Start => ("Starting the game", ""),
+        Step::BootCheck => (t!("work-checking"), none()),
+        Step::PatchBoot => (t!("work-updating"), t!("work-updating-boot")),
+        Step::Login => (t!("work-login"), none()),
+        Step::PatchGame => (t!("work-updating"), none()),
+        Step::Dalamud => (t!("work-dalamud"), t!("work-dalamud-about")),
+        Step::Proton => (t!("work-starting"), t!("work-proton")),
+        Step::Start => (t!("work-starting"), none()),
+        Step::Runtime => (t!("work-runtime"), t!("work-runtime-about")),
+        Step::RepairCheck => (t!("work-repair-check"), none()),
+        Step::RepairFix => (t!("work-repair-fix"), none()),
     }
 }
 
 /// "3.42 GB", "812 MB". Three digits, so that the line does not jump much.
-pub fn bytes(count: u64) -> String {
+pub fn bytes(count: u64) -> SharedString {
     let count = count as f64;
-    let (value, unit) = match count {
-        1e9.. => (count / 1e9, "GB"),
-        1e6.. => (count / 1e6, "MB"),
-        _ => (count / 1e3, "kB"),
+    let value = match count {
+        1e9.. => count / 1e9,
+        1e6.. => count / 1e6,
+        _ => count / 1e3,
     };
     let decimals = match value {
+        _ if count < 1e6 => 0,
         100.0.. => 0,
         10.0.. => 1,
         _ => 2,
     };
-    if unit == "kB" {
-        format!("{value:.0} kB")
-    } else {
-        format!("{value:.decimals$} {unit}")
+    let value = format!("{value:.decimals$}").replace('.', &t!("decimal-separator"));
+    match count {
+        1e9.. => t!("amount-gb", value = value),
+        1e6.. => t!("amount-mb", value = value),
+        _ => t!("amount-kb", value = value),
     }
 }

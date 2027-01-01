@@ -15,8 +15,9 @@ public static partial class GameFiles
     /// <summary>
     /// XIVLauncher reads a missing or empty version file as the version of 2012 and would download the whole game again.
     /// Here that is an error, because the launcher only works with an installed game.
+    /// A repair writes these files again, so it only needs the programs whose hashes the login wants.
     /// </summary>
-    public static void Check(DirectoryInfo gamePath)
+    public static void Check(DirectoryInfo gamePath, bool forRepair = false)
     {
         if (!File.Exists(Path.Combine(gamePath.FullName, "game", Program)))
             throw new SessionException("game_missing", "There is no game/ffxiv_dx11.exe in the game folder");
@@ -26,6 +27,9 @@ public static partial class GameFiles
             if (!File.Exists(Path.Combine(gamePath.FullName, "boot", name)))
                 throw new SessionException("files_damaged", $"boot/{name} is missing");
         }
+
+        if (forRepair)
+            return;
 
         foreach (var repository in Enum.GetValues<Repository>())
         {

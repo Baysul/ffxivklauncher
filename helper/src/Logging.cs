@@ -118,6 +118,9 @@ public sealed class LogFile : ILogEventSink
 /// <summary>Takes what libraries print to the console, and the game's error output, to the log.</summary>
 internal sealed class ConsoleToLog(string name) : TextWriter
 {
+    /// <summary>Called with each line, before it is in the log. It can be from any thread.</summary>
+    public static Action<string>? Watch { get; set; }
+
     private readonly StringBuilder line = new();
 
     public override Encoding Encoding => Encoding.UTF8;
@@ -137,6 +140,8 @@ internal sealed class ConsoleToLog(string name) : TextWriter
 
             // Before it is cut, because a piece of a secret is harder to find.
             text = Secrets.Clean(text);
+
+            Watch?.Invoke(text);
 
             if (text.Length > 0)
                 Log.Information("[{Name:l}] {Line:l}", name, text.Length > 900 ? text[..900] + " ..." : text);

@@ -12,11 +12,18 @@ async-channel = "2"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 hex = "0.4"
+# The texts in other languages: Project Fluent, with names that the compiler checks.
+i18n-embed = { version = "0.16", features = ["desktop-requester", "fluent-system"] }
+i18n-embed-fl = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# The date of a prefix that was put aside. GPUI already brings it in.
+jiff = "0.2"
 # The Secret Service. GPUI already brings it in with these features.
 oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
-rustix = { version = "1", features = ["process"] }
+# The texts are part of the program, also in debug builds.
+rust-embed = { version = "8", features = ["debug-embed"] }
+rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.3"

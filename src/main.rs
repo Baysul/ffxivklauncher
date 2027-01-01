@@ -5,19 +5,23 @@ mod backdrops;
 #[cfg(debug_assertions)]
 mod demo;
 mod look;
+mod menu_entry;
 mod methods;
 mod motion;
 mod notification;
 mod overlay;
 mod plugins;
+mod prefix;
 mod profiling;
 mod proton;
 mod renderer;
 mod secrets;
 mod session;
 mod settings;
+mod text;
 mod text_input;
 mod ui;
+mod variables;
 mod words;
 mod xivlauncher;
 

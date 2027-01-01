@@ -81,6 +81,12 @@ public static class Output
         End(new { @event = "exited", code, seconds });
     }
 
+    public static void Repaired(int files)
+    {
+        Log.Information("All files are right. {Count} were damaged", files);
+        End(new { @event = "repaired", files });
+    }
+
     public static void Error(string code, string message)
     {
         message = Secrets.Clean(message);

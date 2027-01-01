@@ -31,6 +31,7 @@ internal sealed record Command
     [JsonPropertyName("game_performance")] public bool GamePerformance { get; init; }
     [JsonPropertyName("dalamud")] public bool Dalamud { get; init; }
     [JsonPropertyName("env")] public Dictionary<string, string>? Environment { get; init; }
+    [JsonPropertyName("player_env")] public Dictionary<string, string>? PlayerEnvironment { get; init; }
 
     /// <summary>Null if it is not a command. The reason is not passed on, because it could quote the password.</summary>
     public static Command? Read(string line)
@@ -54,7 +55,7 @@ internal static class Program
     private static readonly List<PosixSignalRegistration> Signals = [];
 
     /// <summary>The launcher's answer to the event "ready": the environment for the game.</summary>
-    private static readonly TaskCompletionSource<IReadOnlyDictionary<string, string>> Confirmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private static readonly TaskCompletionSource<GameEnvironment> Confirmed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static async Task<int> Main()
     {
@@ -103,7 +104,7 @@ internal static class Program
         Secrets.Add(command.Otp);
         Secrets.Add(command.Id);
 
-        if (command is not { Name: "status" or "play", Storage.Length: > 0, GameDir.Length: > 0, Log.Length: > 0 })
+        if (command is not { Name: "status" or "play" or "repair", Storage.Length: > 0, GameDir.Length: > 0, Log.Length: > 0 })
             throw new SessionException("internal", "The first command is not known or lacks a folder");
 
         foreach (var path in new[] { command.Storage, command.GameDir, command.Log })
@@ -128,10 +129,12 @@ internal static class Program
 
         var settings = new Settings(command.Storage, command.GameDir);
 
-        if (command.Name == "status")
-            await Status(settings);
-        else
-            await Play(settings, command);
+        await (command.Name switch
+        {
+            "status" => Status(settings),
+            "repair" => RepairGame(settings, command),
+            _ => Play(settings, command),
+        });
     }
 
     private static void Listen(StreamReader input)
@@ -145,7 +148,7 @@ internal static class Program
                 if (command?.Name == "cancel")
                     Stop.Request("the launcher asked for it");
                 else if (command?.Name == "start")
-                    Confirmed.TrySetResult(command.Environment ?? []);
+                    Confirmed.TrySetResult(new GameEnvironment(command.Environment ?? [], command.PlayerEnvironment ?? []));
                 else if (line.Length > 0)
                     Log.Warning("A line that is not a command was ignored");
             }
@@ -178,16 +181,64 @@ internal static class Program
         Output.Status(Repository.Ffxiv.GetVer(settings.GamePath), Repository.Boot.GetVer(settings.GamePath), open);
     }
 
+    /// <summary>What comes from a login, and what is still needed after it.</summary>
+    private sealed record Account(Launcher Launcher, HttpClient Http, UnixSteam Steam, Patching Patching, DalamudSetup? Dalamud, Launcher.LoginResult Login);
+
     /// <summary>XIVLauncher's MainPage.Login and what it calls.</summary>
     private static async Task Play(Settings settings, Command command)
     {
-        if (command is not { Id.Length: > 0, Password.Length: > 0, Proton.Length: > 0 })
-            throw new SessionException("internal", "The command lacks the ID, the password or Proton");
+        if (command is not { Proton.Length: > 0 })
+            throw new SessionException("internal", "The command lacks Proton");
 
         GameFiles.Check(settings.GamePath);
 
         if (!File.Exists(Path.Combine(command.Proton, "proton")))
             throw new SessionException("proton_missing", "The folder for Proton does not contain Proton");
+
+        var (launcher, http, steam, patching, dalamud, login) = await LogIn(settings, command, false);
+
+        switch (login.State)
+        {
+            case Launcher.LoginState.NeedsPatchGame:
+                await patching.Run(Repository.Ffxiv, login.PendingPatches, login.UniqueId ?? "");
+                break;
+
+            case Launcher.LoginState.Ok:
+                break;
+
+            default:
+                throw new SessionException("internal", "The login ended in an unknown state");
+        }
+
+        await CheckGate(launcher, settings, needOpen: true);
+
+        if (login.UniqueId is not { Length: > 0 } uniqueId || login.OauthLogin is not { } account)
+            throw new SessionException("internal", "The login gave no session");
+
+        var options = new GameOptions(command.Proton, command.Overlay, command.GamePerformance, command.Steam, uniqueId, account.Region, account.MaxExpansion);
+        await new GameStart(settings, launcher, http, options) { Confirm = Confirm, Finished = () => Steam.Disconnect(steam) }.Run(dalamud);
+    }
+
+    private static async Task RepairGame(Settings settings, Command command)
+    {
+        GameFiles.Check(settings.GamePath, forRepair: true);
+        var (_, http, steam, _, _, login) = await LogIn(settings, command, true);
+
+        // All patches since the first version, because the parts of the files are taken out of them.
+        if (login is not { State: Launcher.LoginState.NeedsPatchGame, PendingPatches.Length: > 0, OauthLogin: { } account })
+            throw new SessionException("repair_failed", "The server gave no patches for the repair");
+
+        var files = await new Repair(settings, http).Run(login, account.MaxExpansion);
+        Steam.Disconnect(steam);
+        Output.Repaired(files);
+    }
+
+    /// <summary>Everything from the updates of the folder "boot" to the answer of the patch server.</summary>
+    /// <param name="forRepair">Ask for all patches, as if nothing was installed yet.</param>
+    private static async Task<Account> LogIn(Settings settings, Command command, bool forRepair)
+    {
+        if (command is not { Id.Length: > 0, Password.Length: > 0 })
+            throw new SessionException("internal", "The command lacks the ID or the password");
 
         Output.Step("boot_check", true);
 
@@ -218,52 +269,30 @@ internal static class Program
         await Steam.Connect(steam, settings, command.Steam, freeTrial);
 
         // The only attempt. Waiting for it can be stopped, but it is never repeated.
-        var login = await launcher.Login(command.Id, command.Password, command.Otp ?? "", command.Steam, false, settings.GamePath, false, freeTrial, settings.Language).WaitAsync(Stop.Token);
+        var login = await launcher.Login(command.Id, command.Password, command.Otp ?? "", command.Steam, false, settings.GamePath, forRepair, freeTrial, settings.Language).WaitAsync(Stop.Token);
 
         Secrets.Add(login.UniqueId);
         Secrets.Add(login.OauthLogin?.SessionId);
 
-        switch (login.State)
+        return login.State switch
         {
-            case Launcher.LoginState.NoService:
-                throw new SessionException("no_subscription", "There is no active subscription");
-
-            case Launcher.LoginState.NoTerms:
-                throw new SessionException("terms", "The terms of use have to be accepted");
-
+            Launcher.LoginState.NoService => throw new SessionException("no_subscription", "There is no active subscription"),
+            Launcher.LoginState.NoTerms => throw new SessionException("terms", "The terms of use have to be accepted"),
             // The boot patches are already done, so something else has changed the programs in boot/.
-            case Launcher.LoginState.NeedsPatchBoot:
-                throw new SessionException("files_damaged", "The patch server does not accept the programs in the folder boot");
-
-            case Launcher.LoginState.NeedsPatchGame:
-                await patching.Run(Repository.Ffxiv, login.PendingPatches, login.UniqueId ?? "");
-                break;
-
-            case Launcher.LoginState.Ok:
-                break;
-
-            default:
-                throw new SessionException("internal", "The login ended in an unknown state");
-        }
-
-        await CheckGate(launcher, settings, needOpen: true);
-
-        if (login.UniqueId is not { Length: > 0 } uniqueId || login.OauthLogin is not { } account)
-            throw new SessionException("internal", "The login gave no session");
-
-        var options = new GameOptions(command.Proton, command.Overlay, command.GamePerformance, command.Steam, uniqueId, account.Region, account.MaxExpansion);
-        await new GameStart(settings, launcher, http, options) { Confirm = Confirm, Finished = () => Steam.Disconnect(steam) }.Run(dalamud);
+            Launcher.LoginState.NeedsPatchBoot => throw new SessionException("files_damaged", "The patch server does not accept the programs in the folder boot"),
+            _ => new Account(launcher, http, steam, patching, dalamud, login),
+        };
     }
 
     /// <summary>
     /// Waits until the launcher has put the renderer's files into the game's folder. Only now is it known which version of the game they have to fit.
     /// </summary>
-    private static async Task<IReadOnlyDictionary<string, string>> Confirm()
+    private static async Task<GameEnvironment> Confirm()
     {
         Output.Ready();
         var environment = await Confirmed.Task.WaitAsync(Stop.Token);
 
-        if (environment.Any(variable => variable.Key.Length == 0 || variable.Key.Contains('=') || variable.Key.Contains('\0') || variable.Value?.Contains('\0') != false))
+        if (environment.Own.Concat(environment.Player).Any(variable => variable.Key.Length == 0 || variable.Key.Contains('=') || variable.Key.Contains('\0') || variable.Value?.Contains('\0') != false))
             throw new SessionException("internal", "The command has an invalid environment variable");
 
         return environment;

@@ -2,9 +2,9 @@
 //!
 //! It is in `ffxivk.settings`, beside the renderer's log, with a `name=value` in each line. The overlay writes that file too, when
 //! the player changes something in the game. So all of this is only kept there, and only the lines that change are replaced.
-use crate::{methods::Upscaler, renderer, settings};
+use crate::{methods::Upscaler, renderer, settings, text::t};
 use anyhow::{Context as _, Result};
-use gpui::Keystroke;
+use gpui::{Keystroke, SharedString};
 use std::{
     fs,
     io::ErrorKind,
@@ -21,12 +21,17 @@ fn file() -> PathBuf {
 
 /// Something with a few values, as ffxivk's `choices.rs` names them.
 pub trait Choice: Copy + PartialEq + 'static {
-    /// Each with its name in the file, and in the launcher.
-    const ALL: &'static [(Self, &'static str, &'static str)];
+    /// Each with its name in the file.
+    const ALL: &'static [(Self, &'static str)];
 
     fn name(self) -> &'static str {
-        let known = Self::ALL.iter().find(|(value, ..)| *value == self);
-        known.map_or("", |(_, name, _)| name)
+        let known = Self::ALL.iter().find(|(value, _)| *value == self);
+        known.map_or("", |(_, name)| name)
+    }
+
+    /// The name in the launcher.
+    fn label(self) -> SharedString {
+        self.name().into()
     }
 }
 
@@ -42,14 +47,25 @@ pub enum Preset {
 }
 
 impl Choice for Preset {
-    const ALL: &'static [(Self, &'static str, &'static str)] = &[
-        (Self::Auto, "auto", "Game decides"),
-        (Self::Native, "native", "Native AA"),
-        (Self::Quality, "quality", "Quality"),
-        (Self::Balanced, "balanced", "Balanced"),
-        (Self::Performance, "performance", "Performance"),
-        (Self::Ultra, "ultra", "Ultra Perf."),
+    const ALL: &'static [(Self, &'static str)] = &[
+        (Self::Auto, "auto"),
+        (Self::Native, "native"),
+        (Self::Quality, "quality"),
+        (Self::Balanced, "balanced"),
+        (Self::Performance, "performance"),
+        (Self::Ultra, "ultra"),
     ];
+
+    fn label(self) -> SharedString {
+        match self {
+            Self::Auto => t!("preset-auto"),
+            Self::Native => t!("preset-native"),
+            Self::Quality => t!("preset-quality"),
+            Self::Balanced => t!("preset-balanced"),
+            Self::Performance => t!("preset-performance"),
+            Self::Ultra => t!("preset-ultra"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,13 +75,18 @@ pub enum Generator {
 }
 
 impl Choice for Generator {
-    const ALL: &'static [(Self, &'static str, &'static str)] =
-        &[(Self::Amd, "amd", "AMD"), (Self::Apex, "apex", "Apex")];
+    const ALL: &'static [(Self, &'static str)] = &[(Self::Amd, "amd"), (Self::Apex, "apex")];
+
+    fn label(self) -> SharedString {
+        match self {
+            Self::Amd => "AMD".into(),
+            Self::Apex => "Apex".into(),
+        }
+    }
 }
 
 impl Choice for bool {
-    const ALL: &'static [(Self, &'static str, &'static str)] =
-        &[(true, "on", "On"), (false, "off", "Off")];
+    const ALL: &'static [(Self, &'static str)] = &[(true, "on"), (false, "off")];
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,8 +162,7 @@ pub fn choices() -> Choices {
     fn read<T: Choice>(text: &str, name: &str, usual: T) -> T {
         let known = |value: &str| {
             let mut all = T::ALL.iter();
-            all.find(|(_, name, _)| *name == value)
-                .map(|(one, ..)| *one)
+            all.find(|(_, name)| *name == value).map(|(one, _)| *one)
         };
         last(text, name, known).unwrap_or(usual)
     }

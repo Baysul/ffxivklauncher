@@ -2,7 +2,13 @@
 Type=Application
 Name=ffxivk launcher
 GenericName=Game Launcher
+GenericName[de]=Spiele-Launcher
+GenericName[fr]=Lanceur de jeu
+GenericName[ja]=ゲームランチャー
 Comment=Play Final Fantasy XIV with the ffxivk renderer
+Comment[de]=Final Fantasy XIV mit dem Renderer ffxivk spielen
+Comment[fr]=Jouer à Final Fantasy XIV avec le moteur de rendu ffxivk
+Comment[ja]=ffxivk レンダラーでファイナルファンタジーXIV をプレイ
 Exec=ffxivk-launcher
 Icon=ffxivk-launcher
 Terminal=false

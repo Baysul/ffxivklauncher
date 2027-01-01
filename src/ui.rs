@@ -12,15 +12,16 @@ use crate::{
     proton::Proton,
     renderer::{self, Extra, Extras, Problem},
     settings::{Art, Theme},
+    text::{self, t},
     words::{self, Notice},
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Context, Decorations, Div, Edges,
-    FontWeight, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Rems,
-    RenderImage, Role, ScrollHandle, SharedString, SpringAnimation, SpringConfig, Stateful,
-    StyledImage, Svg, Toggled, Window, canvas, deferred, div, ease_in_out, fill, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, relative, rems, rgb, rgba, size,
-    svg,
+    ElementId, Focusable as _, FontWeight, ImageSource, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ObjectFit, Pixels, Rems, RenderImage, Rgba, Role, ScrollHandle, SharedString,
+    SpringAnimation, SpringConfig, Stateful, StyledImage, Svg, Toggled, Window, canvas, deferred,
+    div, ease_in_out, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px,
+    relative, rems, rgb, rgba, size, svg,
 };
 use std::{
     borrow::Cow,
@@ -316,14 +317,15 @@ impl Launcher {
     /// Anything that can be pressed: with the pointer, with Enter or Space, by a screen reader.
     fn press(
         &mut self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         name: impl Into<SharedString>,
         action: Action,
         shape: Shape,
         w: &Window,
         cx: &mut Cx,
     ) -> Stateful<Div> {
-        let handle = self.handle(id, cx);
+        let id = id.into();
+        let handle = self.handle(id.clone(), cx);
         let ringed = handle.is_focused(w) && w.last_input_was_keyboard();
         let look = self.look();
         div()
@@ -349,33 +351,33 @@ impl Launcher {
     /// A small square button with only an icon.
     fn round(
         &mut self,
-        id: &'static str,
-        name: &'static str,
+        id: impl Into<ElementId>,
+        name: SharedString,
         action: Action,
         icon: Svg,
         w: &Window,
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let look = self.look();
-        self.press(id, name, action, Shape { radius: 8. }, w, cx)
+        self.press(id, name.clone(), action, Shape { radius: 8. }, w, cx)
             .size(r(32.))
             .flex_none()
             .justify_center()
             .hover(move |s| s.bg(look.wash(0x24)))
-            .tooltip(move |_, cx| cx.new(|_| Tooltip(name.into(), look)).into())
+            .tooltip(move |_, cx| cx.new(|_| Tooltip(name.clone(), look)).into())
             .child(icon)
     }
 
     fn button(
         &mut self,
         id: &'static str,
-        name: &'static str,
+        name: SharedString,
         action: Action,
         w: &Window,
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let look = self.look();
-        self.press(id, name, action, Shape { radius: 8. }, w, cx)
+        self.press(id, name.clone(), action, Shape { radius: 8. }, w, cx)
             .flex_none()
             .h(r(34.))
             .px(r(14.))
@@ -390,13 +392,13 @@ impl Launcher {
     fn link(
         &mut self,
         id: &'static str,
-        name: &'static str,
+        name: SharedString,
         action: Action,
         w: &Window,
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let look = self.look();
-        self.press(id, name, action, Shape { radius: 4. }, w, cx)
+        self.press(id, name.clone(), action, Shape { radius: 4. }, w, cx)
             .flex_none()
             .h(r(32.))
             .group(id)
@@ -418,7 +420,7 @@ impl Launcher {
     fn switch(
         &mut self,
         id: &'static str,
-        name: &'static str,
+        name: SharedString,
         on: bool,
         action: Action,
         w: &Window,
@@ -468,8 +470,8 @@ impl Launcher {
 
     fn field(
         &mut self,
-        label: &'static str,
-        extra: Option<&'static str>,
+        label: SharedString,
+        extra: Option<SharedString>,
         input: gpui::Entity<crate::text_input::TextInput>,
         gap: f32,
         cx: &mut Cx,
@@ -498,9 +500,14 @@ impl Launcher {
     fn notice_box(&mut self, notice: Notice, w: &Window, cx: &mut Cx) -> Stateful<Div> {
         const IDS: [&str; 3] = ["notice-1", "notice-2", "notice-3"];
         let look = self.look();
+        let (icon, color) = if notice.is_good {
+            (icon!("ok", look), look.good)
+        } else {
+            (icon!("info", look), look.wait)
+        };
         let mut links = row().gap(r(20.));
         for (id, (title, action)) in IDS.into_iter().zip(&notice.links) {
-            links = links.child(self.link(id, title, *action, w, cx));
+            links = links.child(self.link(id, title.clone(), *action, w, cx));
         }
         row()
             .id("notice")
@@ -514,10 +521,10 @@ impl Launcher {
             .px(r(14.))
             .pb(r(if notice.links.is_empty() { 14. } else { 10. }))
             .rounded(r(11.))
-            .bg(look.wait_at(0.12))
+            .bg(alpha(color, 0.12))
             .border_1()
-            .border_color(look.wait_at(0.4))
-            .child(icon!("info", look).text_color(look.wait))
+            .border_color(alpha(color, 0.4))
+            .child(icon.text_color(color))
             .child(
                 column()
                     .flex_1()
@@ -551,7 +558,7 @@ impl Launcher {
         let mut panel = column()
             .id("login")
             .role(Role::Group)
-            .aria_label("Log in")
+            .aria_label(t!("login"))
             .absolute()
             .left(r(20.))
             .top(r(20.))
@@ -567,7 +574,7 @@ impl Launcher {
             panel = panel.child(
                 self.round(
                     "known",
-                    "Back",
+                    t!("back"),
                     Action::KnownAccount,
                     icon!("back", look),
                     w,
@@ -621,7 +628,7 @@ impl Launcher {
                             column()
                                 .flex_1()
                                 .min_w_0()
-                                .child(soft_line("Square Enix ID", look))
+                                .child(soft_line(t!("login-id"), look))
                                 .child(
                                     div()
                                         .text_size(r(17.))
@@ -631,7 +638,13 @@ impl Launcher {
                                         .child(id.clone()),
                                 ),
                         )
-                        .child(self.link("switch", "Switch account", Action::SwitchAccount, w, cx)),
+                        .child(self.link(
+                            "switch",
+                            t!("login-switch-account"),
+                            Action::SwitchAccount,
+                            w,
+                            cx,
+                        )),
                 );
             }
             if let Some(notice) = notice {
@@ -640,12 +653,13 @@ impl Launcher {
             if form {
                 let shown = self.password.read(cx).shown();
                 let (name, icon) = if shown {
-                    ("Hide password", icon!("eye-off", look))
+                    (t!("login-hide-password"), icon!("eye-off", look))
                 } else {
-                    ("Show password", icon!("eye", look))
+                    (t!("login-show-password"), icon!("eye", look))
                 };
-                let id = self.field("Square Enix ID", None, self.id.clone(), 16., cx);
-                let password = self.field("Password", None, self.password.clone(), 16., cx);
+                let id = self.field(t!("login-id"), None, self.id.clone(), 16., cx);
+                let password =
+                    self.field(t!("login-password"), None, self.password.clone(), 16., cx);
                 let eye = self
                     .round("eye", name, Action::ShowPassword, icon, w, cx)
                     .absolute()
@@ -654,8 +668,8 @@ impl Launcher {
                 panel = panel.child(id).child(password.child(eye));
             }
             panel = panel.child(self.field(
-                "One-time password",
-                Some("(if you use one)"),
+                t!("login-otp"),
+                Some(t!("login-otp-optional")),
                 self.otp.clone(),
                 16.,
                 cx,
@@ -670,12 +684,12 @@ impl Launcher {
                         .mb(r(20.))
                         .child(
                             column()
-                                .child(line("Remember me"))
-                                .child(soft("Kept in your system’s password wallet", look)),
+                                .child(line(t!("login-remember")))
+                                .child(soft(t!("login-remember-about"), look)),
                         )
                         .child(self.switch(
                             "remember",
-                            "Remember me",
+                            t!("login-remember"),
                             self.remember,
                             Action::ToggleRemember,
                             w,
@@ -683,14 +697,19 @@ impl Launcher {
                         )),
                 );
             }
-            panel = panel.child(self.primary("Log in and play", Action::Play, w, cx));
+            let name = if self.repairing {
+                t!("login-repair")
+            } else {
+                t!("login-play")
+            };
+            panel = panel.child(self.primary(name, Action::Play, w, cx));
             if form && !(crowded && own_link) {
                 panel = panel.child(
                     row()
                         .flex_none()
                         .justify_center()
                         .mt(r(8.))
-                        .child(self.link("help", "Can’t log in?", Action::Help, w, cx)),
+                        .child(self.link("help", t!("login-help"), Action::Help, w, cx)),
                 );
             }
         }
@@ -702,25 +721,32 @@ impl Launcher {
 
     fn primary(
         &mut self,
-        name: &'static str,
+        name: SharedString,
         action: Action,
         w: &Window,
         cx: &mut Cx,
     ) -> Stateful<Div> {
         let look = self.look();
-        self.press("primary", name, action, Shape { radius: 10. }, w, cx)
-            .flex_none()
-            .w_full()
-            .h(r(52.))
-            .justify_center()
-            .bg(look.accent)
-            .text_size(r(17.))
-            .font_weight(DEMIBOLD)
-            .text_color(rgb(WHITE))
-            .shadow(vec![edge()])
-            .hover(move |s| s.bg(look.over))
-            .active(|s| s.top(px(1.)).shadow(vec![]))
-            .child(name)
+        self.press(
+            "primary",
+            name.clone(),
+            action,
+            Shape { radius: 10. },
+            w,
+            cx,
+        )
+        .flex_none()
+        .w_full()
+        .h(r(52.))
+        .justify_center()
+        .bg(look.accent)
+        .text_size(r(17.))
+        .font_weight(DEMIBOLD)
+        .text_color(rgb(WHITE))
+        .shadow(vec![edge()])
+        .hover(move |s| s.bg(look.over))
+        .active(|s| s.top(px(1.)).shadow(vec![]))
+        .child(name)
     }
 
     /// What takes the form's place from the main button until the game runs.
@@ -728,21 +754,21 @@ impl Launcher {
         let look = self.look();
         let mut body = column();
         let title = if work.cancelling {
-            "Cancelling"
+            t!("work-cancelling")
         } else {
             work.title
         };
-        let mut note = SharedString::from(work.note);
+        let mut note = work.note;
         if let Some(Progress { item, items, .. }) = work.progress
             && items > 1
         {
-            note = format!("Part {item} of {items}").into();
+            note = t!("work-part", item = item, items = items);
         }
         body = body.child(
             div()
                 .id("step")
                 .role(Role::Status)
-                .aria_label(title)
+                .aria_label(title.clone())
                 .text_size(r(17.))
                 .line_height(r(24.))
                 .font_weight(DEMIBOLD)
@@ -751,28 +777,31 @@ impl Launcher {
         if let Some(notice) = work.notice {
             return body
                 .child(self.notice_box(notice, w, cx).mt(r(16.)).mx(r(-12.)))
-                .child(self.primary("Close this window", Action::Close, w, cx));
+                .child(self.primary(t!("work-close"), Action::Close, w, cx));
         }
         // The line stays when it is empty, so that nothing below jumps.
         body = body
-            .child(soft(note, look).h(r(18.)))
+            .child(soft(note, look).min_h(r(18.)))
             .child(bar(work.progress, look, cx).mt(r(14.)));
         body = body.child(row().justify_between().mt(r(8.)).h(r(18.)).when_some(
             work.progress,
             |s, p| {
+                let done = words::bytes(p.done);
                 let amount = if p.total > 0 {
-                    format!("{} of {}", words::bytes(p.done), words::bytes(p.total))
+                    let (done, total) = (done.as_str(), words::bytes(p.total));
+                    t!("work-amount", done = done, total = total.as_str())
                 } else {
-                    words::bytes(p.done)
+                    done
                 };
                 s.child(soft(amount, look)).when(p.speed > 0, |s| {
-                    s.child(soft(format!("{}/s", words::bytes(p.speed)), look))
+                    let speed = words::bytes(p.speed);
+                    s.child(soft(t!("work-speed", amount = speed.as_str()), look))
                 })
             },
         ));
         if work.can_cancel && !work.cancelling {
             body.child(
-                self.button("cancel", "Cancel", Action::Cancel, w, cx)
+                self.button("cancel", t!("cancel"), Action::Cancel, w, cx)
                     .mt(r(20.))
                     .w_full()
                     .h(r(44.))
@@ -782,10 +811,7 @@ impl Launcher {
         } else if work.refused {
             body.child(
                 self.notice_box(
-                    Notice::new(
-                        "The window can’t close yet",
-                        "The game’s files are being changed. Wait until this step is done.",
-                    ),
+                    Notice::new(t!("work-refused"), t!("work-refused-about")),
                     w,
                     cx,
                 )
@@ -793,13 +819,7 @@ impl Launcher {
                 .mx(r(-12.)),
             )
         } else if work.patching && !work.cancelling {
-            body.child(
-                soft(
-                    "The game’s files are being changed, so this can’t be stopped now.",
-                    look,
-                )
-                .mt(r(20.)),
-            )
+            body.child(soft(t!("work-not-now"), look).mt(r(20.)))
         } else {
             body
         }
@@ -809,36 +829,39 @@ impl Launcher {
     fn status(&mut self, w: &Window, cx: &mut Cx) -> Stateful<Div> {
         let look = self.look();
         let (title, good) = match &self.renderer {
-            _ if self.game == Game::Missing => ("The game wasn’t found", false),
+            _ if self.game == Game::Missing => (t!("status-no-game"), false),
             _ if self.protons.as_ref().is_some_and(Vec::is_empty) => {
-                ("Proton isn’t installed", false)
+                (t!("status-no-proton"), false)
             }
-            _ if self.renderer_problem() == Some(Problem::Unknown) => {
-                ("Couldn’t confirm ffxivk", false)
-            }
+            _ if self.renderer_problem() == Some(Problem::Unknown) => (t!("status-unknown"), false),
             _ if self.fallback() || self.renderer_problem() == Some(Problem::HandedOff) => {
-                ("The game uses DXVK", false)
+                (t!("status-dxvk"), false)
             }
-            None => ("Looking at your game", false),
-            Some(renderer::State::Ready { .. }) => ("ffxivk is ready", true),
-            Some(renderer::State::Unsupported { .. }) => ("The game uses DXVK", false),
-            Some(renderer::State::Missing) => ("ffxivk isn’t installed", false),
-            Some(renderer::State::Foreign) => ("The game uses another renderer", false),
+            None => (t!("status-looking"), false),
+            Some(renderer::State::Ready { .. }) => (t!("status-ready"), true),
+            Some(renderer::State::Unsupported { .. }) => (t!("status-dxvk"), false),
+            Some(renderer::State::Missing) => (t!("status-missing"), false),
+            Some(renderer::State::Foreign) => (t!("status-foreign"), false),
         };
         let without = matches!(self.renderer, Some(renderer::State::Missing)) && !self.fallback();
         let work = self.work.as_ref();
         let runs = match (&self.protons, self.proton()) {
             // The settings can have changed since.
             _ if work.is_some_and(|work| !work.proton.is_empty()) && !without => {
-                format!("Running on {}", work.map_or("", |work| &work.proton))
+                let proton = work.map_or("", |work| &work.proton);
+                t!("status-running-on", proton = proton)
             }
-            _ if self.game == Game::Missing => "Choose its folder in the settings".into(),
-            (None, _) => String::new(),
-            (_, None) => "The game needs it to run on Linux".into(),
-            (_, Some(_)) if without => "The game uses DXVK".into(),
-            (_, Some(proton)) => format!("Running on {}", proton.name),
+            _ if self.game == Game::Missing => t!("status-no-game-about"),
+            (None, _) => SharedString::default(),
+            (_, None) => t!("status-no-proton-about"),
+            (_, Some(_)) if without => t!("status-dxvk"),
+            (_, Some(proton)) => t!("status-running-on", proton = proton.name.as_str()),
         };
-        let name = format!("{title}. {runs}. Open settings");
+        let name = t!(
+            "status-spoken",
+            title = title.as_str(),
+            about = runs.as_str()
+        );
         let icon = if good {
             icon!("ok", look).text_color(look.good)
         } else {
@@ -880,7 +903,7 @@ impl Launcher {
 
     // The settings.
 
-    fn setting(&self, title: &'static str, text: impl Into<SharedString>) -> Div {
+    fn setting(&self, title: impl Into<SharedString>, text: impl Into<SharedString>) -> Div {
         column()
             .flex_1()
             .min_w_0()
@@ -889,11 +912,11 @@ impl Launcher {
     }
 
     /// The second line of a setting that a game that is starting does not take over anymore.
-    fn or_later(&self, text: &'static str) -> SharedString {
+    fn or_later(&self, text: SharedString) -> SharedString {
         if self.work.is_some() {
-            format!("{text}. Counts from the next start").into()
+            t!("counts-later", text = text.as_str())
         } else {
-            text.into()
+            text
         }
     }
 
@@ -915,7 +938,7 @@ impl Launcher {
         let row = row
             .id(id)
             .role(Role::Switch)
-            .aria_label(title)
+            .aria_label(title.clone())
             .aria_description(text.clone())
             .aria_toggled(if on { Toggled::True } else { Toggled::False });
         let track = self.track(id, on);
@@ -983,8 +1006,8 @@ impl Launcher {
     ) -> Option<Stateful<Div>> {
         let is_missing = state == Some(Extra::NoLibrary);
         is_missing.then(|| {
-            self.button(id, "Open folder", Action::OpenGameFiles, w, cx)
-                .aria_label(format!("Open folder for {needs}"))
+            self.button(id, t!("open-folder"), Action::OpenGameFiles, w, cx)
+                .aria_label(t!("open-folder-for", file = needs))
         })
     }
 
@@ -992,7 +1015,7 @@ impl Launcher {
         let look = self.look();
         let back = self.round(
             "back",
-            "Back",
+            t!("back"),
             Action::CloseSettings,
             icon!("back", look),
             w,
@@ -1008,30 +1031,35 @@ impl Launcher {
         let tabs = self.tabs(w, cx);
         let groups = match self.tab {
             Tab::Graphics => vec![
-                group(Some("Renderer"), self.renderer_group(w, cx), look),
-                group(Some("Image quality"), self.image_group(w, cx), look),
+                group(Some(t!("renderer")), self.renderer_group(w, cx), look),
+                group(Some(t!("image-quality")), self.image_group(w, cx), look),
             ],
             Tab::Performance => vec![
                 group(None, self.speed_group(w, cx), look),
-                group(Some("In-game overlay"), self.overlay_group(w, cx), look),
+                group(Some(t!("overlay")), self.overlay_group(w, cx), look),
             ],
             Tab::Plugins => {
                 let mut groups = vec![group(None, self.plugins_group(w, cx), look)];
                 if self.dalamud() {
-                    groups.push(group(Some("For developers"), self.names_row(w, cx), look));
+                    let names = self.names_row(w, cx);
+                    groups.push(group(Some(t!("developers")), names, look));
                 }
                 groups
             }
             Tab::Game => vec![
                 group(None, self.game_group(w, cx), look),
-                group(Some("Troubleshooting"), self.logs_row(w, cx), look),
+                group(Some(t!("variables")), self.variables_group(w, cx), look),
             ],
             Tab::Appearance => vec![group(None, self.appearance(w, cx), look)],
+            Tab::Troubleshoot => vec![
+                group(Some(t!("repair")), self.repair_group(w, cx), look),
+                group(Some(t!("logs")), self.logs_group(w, cx), look),
+            ],
         };
         let panel = column()
             .id("settings")
             .role(Role::Group)
-            .aria_label("Settings")
+            .aria_label(t!("settings"))
             .absolute()
             .left(r(20.))
             .top(r(20.))
@@ -1046,11 +1074,11 @@ impl Launcher {
                     div()
                         .id("title")
                         .role(Role::Heading)
-                        .aria_label("Settings")
+                        .aria_label(t!("settings"))
                         .flex_1()
                         .text_size(r(20.))
                         .font_weight(BOLD)
-                        .child("Settings"),
+                        .child(t!("settings")),
                 ),
             )
             .child(row().flex_none().px(r(24.)).pt(r(12.)).child(tabs))
@@ -1070,7 +1098,8 @@ impl Launcher {
                     .child(div().flex_none().h(r(16.))),
             )
             .child(scroll_mark(self.scroll.clone(), look));
-        div().absolute().size_full().child(panel)
+        let question = self.asks_reset.then(|| self.question(w, cx));
+        div().absolute().size_full().child(panel).children(question)
     }
 
     fn tabs(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
@@ -1080,29 +1109,26 @@ impl Launcher {
             icon: None,
             action: Action::PickTab(tab),
         });
-        let id = ("tabs", "Parts of the settings");
-        self.segments(id, Kind::Tabs, 129.2, all.into(), at.unwrap_or(0), w, cx)
+        let id = ("tabs", t!("settings-tabs"));
+        // All of them fill the row.
+        let width = (652. - 6.) / Tab::ALL.len() as f32;
+        self.segments(id, Kind::Tabs, width, all.into(), at.unwrap_or(0), w, cx)
     }
 
     // Graphics.
 
     /// Who draws the game, and the way out if that does not work.
     fn renderer_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
-        const DXVK: &str = "The game uses DXVK";
         let look = self.look();
         let dir = self.renderer_dir();
         let checked = self.renderer_checked;
         let (title, text, good) = match (&self.renderer, self.fallback()) {
-            _ if self.renderer_problem() == Some(Problem::HandedOff) => (
-                DXVK,
-                "ffxivk couldn’t start. Its log says why".into(),
-                false,
-            ),
-            _ if self.renderer_problem() == Some(Problem::Unknown) => (
-                "Couldn’t confirm that ffxivk started",
-                "The game runs, but it may be using DXVK".into(),
-                false,
-            ),
+            _ if self.renderer_problem() == Some(Problem::HandedOff) => {
+                (t!("renderer-dxvk"), t!("renderer-handed-off"), false)
+            }
+            _ if self.renderer_problem() == Some(Problem::Unknown) => {
+                (t!("renderer-unknown"), t!("renderer-unknown-about"), false)
+            }
             (
                 Some(renderer::State::Ready {
                     game_version,
@@ -1111,61 +1137,61 @@ impl Launcher {
                 }),
                 false,
             ) => {
-                let build = build.as_ref().map(|build| format!("Build {build}, game"));
-                let what = build.as_deref().unwrap_or("Game");
-                let text = format!(
-                    "Draws the game. If it can’t start, DXVK takes over. {what} version {game_version}"
-                );
-                ("ffxivk is ready", text, true)
+                let version = game_version.as_str();
+                let text = match build.as_deref() {
+                    Some(build) => t!("renderer-ready-build", build = build, version = version),
+                    None => t!("renderer-ready-about", version = version),
+                };
+                (t!("renderer-ready"), text, true)
             }
             (Some(renderer::State::Ready { game_version, .. }), true) => (
-                DXVK,
-                format!("You chose it below. ffxivk is ready for game version {game_version}"),
+                t!("renderer-dxvk"),
+                t!("renderer-not-chosen", version = game_version.as_str()),
                 false,
             ),
             (Some(renderer::State::Unsupported { game_version }), _) => (
-                DXVK,
+                t!("renderer-dxvk"),
                 if checked {
-                    format!("There is no newer ffxivk in {dir}")
+                    t!("renderer-none-newer", folder = dir)
                 } else {
-                    format!("Your ffxivk doesn’t support game version {game_version} yet")
+                    t!("renderer-unsupported", version = game_version.as_str())
                 },
                 false,
             ),
             (Some(renderer::State::Missing), _) => (
-                "ffxivk isn’t installed, so the game uses DXVK",
+                t!("renderer-missing"),
                 if checked {
-                    format!("Its files are still not in {dir}")
+                    t!("renderer-missing-still", folder = dir)
                 } else {
-                    format!("Put its files in {dir}")
+                    t!("renderer-missing-about", folder = dir)
                 },
                 false,
             ),
-            (Some(renderer::State::Foreign), _) => (
-                "The game uses another renderer",
-                "Its files were in the game folder already. Move them away to use ffxivk".into(),
-                false,
-            ),
-            (None, _) if self.game == Game::Missing => (
-                "The game wasn’t found",
-                "Choose its folder under “Game”".into(),
-                false,
-            ),
-            (None, _) => ("Looking at your game", String::new(), false),
+            (Some(renderer::State::Foreign), _) => {
+                (t!("renderer-foreign"), t!("renderer-foreign-about"), false)
+            }
+            (None, _) if self.game == Game::Missing => {
+                (t!("renderer-no-game"), t!("renderer-no-game-about"), false)
+            }
+            (None, _) => (t!("renderer-looking"), SharedString::default(), false),
         };
         let button = match self.renderer {
-            _ if self.renderer_problem() == Some(Problem::HandedOff) => {
-                Some(("renderer-log", "Open ffxivk’s log", Action::OpenRendererLog))
-            }
+            _ if self.renderer_problem() == Some(Problem::HandedOff) => Some((
+                "renderer-log",
+                t!("renderer-open-log"),
+                Action::OpenRendererLog,
+            )),
             Some(renderer::State::Unsupported { .. } | renderer::State::Missing) => {
                 Some(("check", self.look_again_title(), Action::CheckRenderer))
             }
             Some(renderer::State::Foreign) => {
-                Some(("foreign-folder", "Open folder", Action::OpenGameFiles))
+                Some(("foreign-folder", t!("open-folder"), Action::OpenGameFiles))
             }
-            None if self.game == Game::Missing => {
-                Some(("to-game", "Go to Game", Action::PickTab(Tab::Game)))
-            }
+            None if self.game == Game::Missing => Some((
+                "to-game",
+                t!("renderer-to-game"),
+                Action::PickTab(Tab::Game),
+            )),
             _ => None,
         };
         let button = button.map(|(id, name, action)| self.button(id, name, action, w, cx));
@@ -1179,8 +1205,8 @@ impl Launcher {
             .children(button);
         let fallback = Toggle {
             id: "fallback",
-            title: "Use DXVK instead of ffxivk",
-            text: "The standard renderer. Try it if the game looks wrong or won’t start".into(),
+            title: t!("fallback"),
+            text: t!("fallback-about"),
             blocked: None,
             help: None,
             on: self.settings.use_fallback,
@@ -1204,13 +1230,12 @@ impl Launcher {
         let state = extras.map(|extras| extras.fsr);
         let upscaling = Toggle {
             id: "fsr",
-            title: "Upscaling and anti-aliasing",
+            title: t!("upscaling"),
             text: if self.settings.fsr {
-                "Now choose NVIDIA DLSS in the game’s graphics settings, also with an AMD card"
+                t!("upscaling-on")
             } else {
-                "Smooths edges and can raise the frame rate"
-            }
-            .into(),
+                t!("upscaling-about")
+            },
             blocked: None,
             help: None,
             on: self.settings.fsr,
@@ -1228,9 +1253,8 @@ impl Launcher {
         let preset = (shows_choices && !is_own).then(|| self.presets(w, cx));
         let reshade = Toggle {
             id: "reshade",
-            title: "ReShade effects",
-            text: "Adds your own ReShade effects to the scene, but not to the game’s interface"
-                .into(),
+            title: t!("reshade"),
+            text: t!("reshade-about"),
             blocked: None,
             help: None,
             on: self.settings.reshade,
@@ -1248,66 +1272,60 @@ impl Launcher {
     fn method_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let chosen = self.method().cloned();
         let (name, text) = match &chosen {
-            Some(method) => (method.name.clone(), method.text.clone()),
-            None => Default::default(),
+            Some(method) => (method.name.clone(), method.text.clone().into()),
+            None => <(String, SharedString)>::default(),
         };
         let is_gone = chosen.is_some_and(|method| method.upscaler != self.choices.upscaler);
         let text = if is_gone {
-            format!("The one you chose isn’t there anymore, so {name} is used")
+            t!("method-gone", name = name.as_str())
         } else {
             text
         };
         let button = self
-            .menu_button(List::Methods, "Method", name.into(), 160., w, cx)
+            .menu_button(List::Methods, t!("method"), name.into(), 160., w, cx)
             .aria_description(text.clone());
-        sub_row(self.look())
-            .child(self.setting("Method", text))
-            .child(self.with_menu(List::Methods, "Method", button, w, cx))
+        setting_row(true, self.look())
+            .child(self.setting(t!("method"), text))
+            .child(self.with_menu(List::Methods, t!("method"), button, w, cx))
     }
 
     /// The presets of FSR, each with a picture of how much it draws.
     fn presets(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let look = self.look();
         let chosen = self.choices.preset;
-        let at = Preset::ALL.iter().position(|(one, ..)| *one == chosen);
-        let all = Preset::ALL.iter().map(|(preset, _, name)| {
+        let at = Preset::ALL.iter().position(|(one, _)| *one == chosen);
+        let all = Preset::ALL.iter().map(|(preset, _)| {
             // How much of each side: the least and the most.
             let (least, most, note) = match preset {
-                Preset::Auto => (0.5, 1., "50–100%"),
-                Preset::Native => (1., 1., "100%"),
-                Preset::Quality => (0.67, 0.67, "67%"),
-                Preset::Balanced => (0.59, 0.59, "59%"),
-                Preset::Performance => (0.5, 0.5, "50%"),
-                Preset::Ultra => (0.33, 0.33, "33%"),
+                Preset::Auto => (0.5, 1., "50–100"),
+                Preset::Native => (1., 1., "100"),
+                Preset::Quality => (0.67, 0.67, "67"),
+                Preset::Balanced => (0.59, 0.59, "59"),
+                Preset::Performance => (0.5, 0.5, "50"),
+                Preset::Ultra => (0.33, 0.33, "33"),
             };
             Card {
-                name,
-                note: Some(note),
+                name: preset.label(),
+                note: Some(t!("percent", value = note)),
                 picture: drawn_part(least, most, look).into_any_element(),
                 action: Action::PickPreset(*preset),
             }
         });
         let all = all.collect();
         let text = match chosen {
-            Preset::Auto => {
-                "How large the game is drawn before FSR enlarges it. The game’s dynamic resolution picks the size"
-            }
-            Preset::Native => {
-                "How large the game is drawn before FSR enlarges it. At 100%, FSR only smooths edges"
-            }
-            _ => {
-                "How large the game is drawn before FSR enlarges it. A smaller size is faster, but less sharp"
-            }
+            Preset::Auto => t!("preset-about-auto"),
+            Preset::Native => t!("preset-about-native"),
+            _ => t!("preset-about"),
         };
         let cards = self
-            .cards(("preset", "FSR preset"), all, at.unwrap_or(0), w, cx)
-            .aria_description(text);
-        sub_row(look)
+            .cards(("preset", t!("preset")), all, at.unwrap_or(0), w, cx)
+            .aria_description(text.clone());
+        setting_row(true, look)
             .flex_col()
             .items_stretch()
             .gap(r(8.))
             .pb(r(14.))
-            .child(self.setting("FSR preset", text).flex_none())
+            .child(self.setting(t!("preset"), text).flex_none())
             .child(cards)
     }
 
@@ -1328,16 +1346,13 @@ impl Launcher {
         let works = state == Some(Extra::Ready) && has_upscaling;
         let to_graphics = (state == Some(Extra::Ready) && !has_upscaling).then(|| {
             let action = Action::PickTab(Tab::Graphics);
-            self.button("to-graphics", "Go to Graphics", action, w, cx)
+            self.button("to-graphics", t!("generation-to-graphics"), action, w, cx)
         });
         let generation = Toggle {
             id: "generation",
-            title: "Frame generation",
-            text:
-                "Adds a frame between every two that the game draws, so that motion looks smoother"
-                    .into(),
-            blocked: (!has_upscaling)
-                .then(|| "Needs “Upscaling and anti-aliasing” under “Graphics”".into()),
+            title: t!("generation"),
+            text: t!("generation-about"),
+            blocked: (!has_upscaling).then(|| t!("generation-needs-upscaling")),
             help: to_graphics,
             on: self.generation() && has_upscaling,
             action: Action::ToggleGeneration,
@@ -1361,18 +1376,18 @@ impl Launcher {
                 Generator::Amd => (
                     amd,
                     renderer::GENERATOR.to_owned(),
-                    "Cleaner when the camera turns fast, but costs more",
+                    t!("generator-amd-about"),
                 ),
                 Generator::Apex => (
                     apex,
-                    format!("the folder “{}”", renderer::APEX),
-                    "Lighter on the graphics card, but can smear in fast turns",
+                    t!("needs-folder", folder = renderer::APEX).into(),
+                    t!("generator-apex-about"),
                 ),
             };
-            let id = ("generator", "Method for frame generation");
-            let text = obstacle(Some(state), &needs).unwrap_or(text.into());
-            sub_row(look)
-                .child(self.setting("Method", text.clone()))
+            let id = ("generator", t!("generator"));
+            let text = obstacle(Some(state), &needs).unwrap_or(text);
+            setting_row(true, look)
+                .child(self.setting(t!("method"), text.clone()))
                 .children(self.folder_button(Some(state), &needs, "generator-folder", w, cx))
                 .child(
                     self.choice(id, chosen, Action::PickGenerator, w, cx)
@@ -1381,10 +1396,8 @@ impl Launcher {
         });
         let anti_lag = Toggle {
             id: "antilag",
-            title: "AMD Anti-Lag 2",
-            text:
-                "Makes the game react sooner to your input when the graphics card is at its limit"
-                    .into(),
+            title: "AMD Anti-Lag 2".into(),
+            text: t!("anti-lag-about"),
             blocked: None,
             help: None,
             on: self.choices.anti_lag,
@@ -1397,10 +1410,10 @@ impl Launcher {
         // It needs no files.
         let anti_lag = self.extra(state, "", "antilag-folder", anti_lag, w, cx);
         let performance = self.has_game_performance.then(|| {
-            let text = "Runs the computer at full power and keeps it awake while you play";
+            let text = t!("game-performance-about");
             let performance = Toggle {
                 id: "performance",
-                title: "CachyOS performance mode",
+                title: t!("game-performance"),
                 text: self.or_later(text),
                 blocked: None,
                 help: None,
@@ -1422,32 +1435,30 @@ impl Launcher {
         let look = self.look();
         if self.extras().is_some() || self.renderer.is_none() {
             let text = match self.asked_key {
-                None => "Shows the frame rate and graphics settings in the game. Turn on upscaling, frame generation and ReShade here before you start".into(),
-                Some(Asked::Waiting) => format!("Esc keeps {}", self.overlay_key),
-                Some(Asked::Refused) => {
-                    "That key can’t be used. Press an F key, or a letter or number with Ctrl or Alt".into()
+                None => t!("overlay-key-about"),
+                Some(Asked::Waiting) => {
+                    t!("overlay-key-waiting", key = self.overlay_key.as_str())
                 }
+                Some(Asked::Refused) => t!("overlay-key-refused"),
             };
-            let text = SharedString::from(text);
             let refused = matches!(self.asked_key, Some(Asked::Refused));
             let can_reset = self.asked_key.is_none() && self.overlay_key != overlay::USUAL;
             let reset = can_reset.then(|| {
-                self.button("key-reset", "Reset", Action::ResetKey, w, cx)
-                    .aria_label(format!("Reset the overlay key to {}", overlay::USUAL))
+                self.button("key-reset", t!("reset"), Action::ResetKey, w, cx)
+                    .aria_label(t!("overlay-key-reset", key = overlay::USUAL))
             });
             return setting_row(false, look)
                 .id("overlay-key")
                 .when(refused, |s| s.role(Role::Alert).aria_label(text.clone()))
-                .child(self.setting("Overlay key", text.clone()))
+                .child(self.setting(t!("overlay-key"), text.clone()))
                 .children(reset)
                 .child(self.key_button(w, cx).aria_description(text));
         }
-        let blocked = "Not installed on this computer";
         let mangohud = Toggle {
             id: "overlay",
-            title: "MangoHud",
-            text: self.or_later("Shows the frame rate and temperatures while you play"),
-            blocked: (!self.mangohud).then(|| blocked.into()),
+            title: "MangoHud".into(),
+            text: self.or_later(t!("mangohud-about")),
+            blocked: (!self.mangohud).then(|| t!("mangohud-missing")),
             help: None,
             on: self.settings.overlay,
             action: Action::ToggleOverlay,
@@ -1460,26 +1471,26 @@ impl Launcher {
         let look = self.look();
         let chosen = self.proton().map(|proton| proton.name.clone());
         let text = if self.proton_gone() {
-            "The version you chose isn’t installed anymore, so this one is used".into()
+            t!("proton-gone")
         } else {
-            self.or_later("Lets the Windows game run on Linux")
+            self.or_later(t!("proton-about"))
         };
-        let name = match (&chosen, &self.protons) {
-            (Some(name), _) => name.clone(),
-            (None, None) => "Looking…".into(),
-            (None, Some(_)) => "None installed".into(),
+        let name = match (chosen, &self.protons) {
+            (Some(name), _) => name.into(),
+            (None, None) => t!("looking"),
+            (None, Some(_)) => t!("proton-none"),
         };
-        let button = self.menu_button(List::Protons, "Proton version", name.into(), 282., w, cx);
+        let button = self.menu_button(List::Protons, t!("proton"), name, 260., w, cx);
         setting_row(true, look)
-            .child(self.setting("Proton version", text))
-            .child(self.with_menu(List::Protons, "Proton version", button, w, cx))
+            .child(self.setting(t!("proton"), text))
+            .child(self.with_menu(List::Protons, t!("proton"), button, w, cx))
     }
 
     /// Shows what is chosen, and opens the menu with everything else.
     fn menu_button(
         &mut self,
         list: List,
-        label: &'static str,
+        label: SharedString,
         chosen: SharedString,
         width: f32,
         w: &Window,
@@ -1510,7 +1521,7 @@ impl Launcher {
     fn with_menu(
         &mut self,
         list: List,
-        label: &'static str,
+        label: SharedString,
         button: Stateful<Div>,
         w: &mut Window,
         cx: &mut Cx,
@@ -1534,13 +1545,26 @@ impl Launcher {
             List::Protons => {
                 let chosen = self.proton();
                 let line = |one: &Proton| {
-                    (
-                        one.name.clone().into(),
-                        one.note.into(),
-                        Some(one) == chosen,
-                    )
+                    let about = [
+                        one.is_recommended.then(|| t!("proton-recommended")),
+                        one.is_from_steam.then(|| t!("proton-from-steam")),
+                        (!one.version.is_empty()).then(|| one.version.clone().into()),
+                    ];
+                    let about: Vec<_> = about.into_iter().flatten().collect();
+                    let note = about.join(" · ").into();
+                    (one.name.clone().into(), note, Some(one) == chosen)
                 };
                 self.protons.iter().flatten().map(line).collect()
+            }
+            List::Languages => {
+                let chosen = self.language_line();
+                let system = (t!("language-system"), text::system_name());
+                let others = text::LANGUAGES
+                    .iter()
+                    .map(|(_, name)| (name.clone(), SharedString::default()));
+                let all = std::iter::once(system).chain(others).enumerate();
+                all.map(|(at, (name, note))| (name, note, at == chosen))
+                    .collect()
             }
         }
     }
@@ -1548,7 +1572,7 @@ impl Launcher {
     fn menu(
         &mut self,
         list: List,
-        label: &'static str,
+        label: SharedString,
         at: usize,
         w: &mut Window,
         cx: &mut Cx,
@@ -1562,6 +1586,7 @@ impl Launcher {
         let (width, height) = match list {
             List::Methods => (606., 245.),
             List::Protons => (366., 380.),
+            List::Languages => (260., 380.),
         };
         let count = lines.len() + usize::from(has_more);
         let item = |index: usize, name: SharedString, cx: &mut Cx| {
@@ -1590,11 +1615,18 @@ impl Launcher {
                 .on_click(cx.listener(move |this, _, w, cx| this.act(action, w, cx)))
         };
         let more = has_more.then(|| {
-            let more = item(lines.len(), "Get more versions…".into(), cx)
-                .aria_description("Opens ProtonPlus’ page in your browser")
-                .h(r(38.))
-                .child(div().w(r(18.)).flex_none())
-                .child(line("Get more versions…"));
+            let about = if self.proton_plus.is_some() {
+                t!("proton-more-app")
+            } else {
+                t!("proton-more-page")
+            };
+            let more = item(lines.len(), t!("proton-more"), cx)
+                .aria_description(about.clone())
+                .min_h(r(49.))
+                .py(r(5.))
+                // It leads out of the launcher.
+                .child(icon!("external", look))
+                .child(two_lines(t!("proton-more"), about, look));
             let has_others = !lines.is_empty();
             let rule = has_others.then(|| {
                 div()
@@ -1616,25 +1648,14 @@ impl Launcher {
                 item(index, name.clone(), cx)
                     .aria_selected(is_chosen)
                     .aria_description(note.clone())
-                    .min_h(r(49.))
+                    .min_h(r(if note.is_empty() { 38. } else { 49. }))
                     .py(r(5.))
                     .child(if is_chosen {
                         icon!("tick", look).into_any_element()
                     } else {
                         div().w(r(18.)).flex_none().into_any_element()
                     })
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                line(name)
-                                    .line_height(r(18.))
-                                    .font_weight(MEDIUM)
-                                    .truncate(),
-                            )
-                            .child(soft(note, look).pt(px(1.))),
-                    ),
+                    .child(two_lines(name, note, look)),
             );
         }
         let whole = w.viewport_size();
@@ -1651,7 +1672,11 @@ impl Launcher {
             .occlude()
             .absolute()
             .right_0()
-            .top(r(43.))
+            // The last row of its tab has no room below.
+            .map(|s| match list {
+                List::Languages => s.bottom(r(9.)),
+                _ => s.top(r(43.)),
+            })
             .w(r(width))
             .p(r(6.))
             .rounded(r(12.))
@@ -1685,7 +1710,7 @@ impl Launcher {
             div()
                 .id("asked-key")
                 .role(Role::Button)
-                .aria_label("Press the new overlay key")
+                .aria_label(t!("overlay-key-asked"))
                 .track_focus(&handle)
                 .block_mouse_except_scroll()
                 .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -1703,10 +1728,10 @@ impl Launcher {
                 .rounded(r(8.))
                 .bg(look.wash(0x38))
                 .child(ring(2., 12., &look))
-                .child("Press a key…")
+                .child(t!("overlay-key-press"))
         } else {
             let key = self.overlay_key.clone();
-            let name = format!("Overlay key, {key}. Change");
+            let name = t!("overlay-key-change", key = key.as_str());
             self.press("key", name, Action::AskKey, Shape { radius: 8. }, w, cx)
                 .bg(look.wash(0x24))
                 .border_1()
@@ -1727,15 +1752,11 @@ impl Launcher {
         let look = self.look();
         let dir = self.game_dir.as_deref().map(tilde);
         let (text, missing) = match (dir, self.game) {
-            (_, Game::Looking) => ("Looking…".into(), false),
-            (Some(dir), Game::Found) => (dir, false),
-            (Some(dir), Game::Missing) => (format!("No game in {dir}"), true),
-            (None, _) => (
-                "Not found. Choose the folder that has “boot” and “game” in it".into(),
-                true,
-            ),
+            (_, Game::Looking) => (t!("looking"), false),
+            (Some(dir), Game::Found) => (dir.into(), false),
+            (Some(dir), Game::Missing) => (t!("game-folder-wrong", folder = dir), true),
+            (None, _) => (t!("game-folder-missing"), true),
         };
-        let text = SharedString::from(text);
         let (whole, spoken) = (text.clone(), text.clone());
         setting_row(false, look)
             .when(missing, |s| {
@@ -1748,12 +1769,12 @@ impl Launcher {
                     .min_w_0()
                     // A long path is cut off.
                     .tooltip(move |_, cx| cx.new(|_| Tooltip(whole.clone(), look)).into())
-                    .child(line("Game folder").font_weight(MEDIUM))
+                    .child(line(t!("game-folder")).font_weight(MEDIUM))
                     .child(soft(text, look).truncate()),
             )
             .child(
-                self.button("folder", "Change…", Action::ChooseFolder, w, cx)
-                    .aria_label("Change game folder")
+                self.button("folder", t!("change"), Action::ChooseFolder, w, cx)
+                    .aria_label(t!("game-folder-change"))
                     .aria_description(spoken),
             )
     }
@@ -1761,17 +1782,17 @@ impl Launcher {
     /// One segment for each value that something can have.
     fn choice<T: Choice>(
         &mut self,
-        id: (&'static str, &'static str),
+        id: (&'static str, SharedString),
         chosen: T,
         action: fn(T) -> Action,
         w: &mut Window,
         cx: &mut Cx,
     ) -> Stateful<Div> {
-        let at = T::ALL.iter().position(|(one, ..)| *one == chosen);
+        let at = T::ALL.iter().position(|(one, _)| *one == chosen);
         let all: Vec<_> = T::ALL
             .iter()
-            .map(|(one, _, name)| Segment {
-                name,
+            .map(|(one, _)| Segment {
+                name: one.label(),
                 icon: None,
                 action: action(*one),
             })
@@ -1783,7 +1804,7 @@ impl Launcher {
     #[expect(clippy::too_many_arguments)]
     fn segments(
         &mut self,
-        (id, name): (&'static str, &'static str),
+        (id, name): (&'static str, SharedString),
         kind: Kind,
         width: f32,
         all: Vec<Segment>,
@@ -1858,10 +1879,10 @@ impl Launcher {
                 .map(|icon| icon.size(r(16.)).when(used, |s| s.text_color(ink)));
             segments = segments.child(
                 row()
-                    .id(segment.name)
+                    .id(("segment", index))
                     .block_mouse_except_scroll()
                     .role(one)
-                    .aria_label(segment.name)
+                    .aria_label(segment.name.clone())
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
                     .map(|s| match kind {
@@ -1895,7 +1916,7 @@ impl Launcher {
     /// Cards beside each other, one of them chosen.
     fn cards(
         &mut self,
-        (id, name): (&'static str, &'static str),
+        (id, name): (&'static str, SharedString),
         all: Vec<Card>,
         at: usize,
         w: &mut Window,
@@ -1930,13 +1951,16 @@ impl Launcher {
             let line_color = if used { look.ink() } else { look.ink_at(0x33) };
             cards = cards.child(
                 column()
-                    .id(card.name)
+                    .id(("card", index))
                     .block_mouse_except_scroll()
                     .role(Role::RadioButton)
-                    .aria_label(card.name)
+                    .aria_label(card.name.clone())
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
-                    .when_some(card.note, StatefulInteractiveElement::aria_description)
+                    .when_some(
+                        card.note.clone(),
+                        StatefulInteractiveElement::aria_description,
+                    )
                     .aria_toggled(if used { Toggled::True } else { Toggled::False })
                     .when(used, StatefulInteractiveElement::aria_active_descendant)
                     .flex_1()
@@ -1992,7 +2016,7 @@ impl Launcher {
         } else {
             let button = self.press(
                 "picker",
-                "Change background",
+                t!("background-change"),
                 Action::OpenPicker,
                 Shape { radius: 24. },
                 w,
@@ -2070,7 +2094,7 @@ impl Launcher {
         let mut grid = column()
             .id("backgrounds")
             .role(Role::ListBox)
-            .aria_label("Background")
+            .aria_label(t!("background"))
             .track_focus(&handle)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
                 if this.picker_key(&event.keystroke.key, w, cx) {
@@ -2113,8 +2137,8 @@ impl Launcher {
                     row()
                         .id(("background", index))
                         .role(Role::ListBoxOption)
-                        .aria_label(about.name)
-                        .aria_description(about.expansion)
+                        .aria_label(about.name())
+                        .aria_description(about.expansion())
                         .aria_selected(used)
                         .aria_position_in_set(index + 1)
                         .aria_size_of_set(BACKDROPS.len())
@@ -2148,9 +2172,14 @@ impl Launcher {
         let look = self.look();
         let used = about.art == self.settings.art;
         let text = match self.background.note.filter(|_| used) {
-            Some(note) => note.into(),
-            None if art::is_animated(about.art) => format!("{}, animated", about.expansion),
-            None => about.expansion.into(),
+            Some(note) => note.text(),
+            None if art::is_animated(about.art) => {
+                t!(
+                    "background-animated",
+                    expansion = about.expansion().to_string()
+                )
+            }
+            None => about.expansion(),
         };
         let picture = match self.background.pictures.small(about.art) {
             Some(file) => picture(scaled(file, None, WIDTH, HEIGHT, w), w)
@@ -2174,7 +2203,7 @@ impl Launcher {
                     .px(r(8.))
                     .pt(r(8.))
                     .pb(r(6.))
-                    .child(line(about.name).font_weight(SEMIBOLD).truncate())
+                    .child(line(about.name()).font_weight(SEMIBOLD).truncate())
                     .child(soft(text, look).truncate()),
             )
     }
@@ -2186,8 +2215,8 @@ impl Launcher {
         let has_plugins = self.dalamud();
         let dalamud = Toggle {
             id: "dalamud",
-            title: "Dalamud plugins",
-            text: self.or_later("Starts the game with Dalamud and the plugins you installed in it"),
+            title: t!("dalamud"),
+            text: self.or_later(t!("dalamud-about")),
             blocked: None,
             help: None,
             on: has_plugins,
@@ -2197,14 +2226,14 @@ impl Launcher {
         let wait = has_plugins.then(|| {
             let wait = Toggle {
                 id: "plugins",
-                title: "Load plugins before the title screen",
-                text: self.or_later("Prevents a black title screen when you have many plugins"),
+                title: t!("early-plugins"),
+                text: self.or_later(t!("early-plugins-about")),
                 blocked: None,
                 help: None,
                 on: !self.settings.slow_plugins,
                 action: Action::ToggleSlowPlugins,
             };
-            self.toggle(sub_row(look), wait, w, cx)
+            self.toggle(setting_row(true, look), wait, w, cx)
         });
         column().child(dalamud).children(wait)
     }
@@ -2212,10 +2241,8 @@ impl Launcher {
     fn names_row(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
         let names = Toggle {
             id: "names",
-            title: "Plugin names for profiling",
-            text: self.or_later(
-                "Lets a profiler tell plugins apart. Can write hundreds of MB, deleted at the next start",
-            ),
+            title: t!("plugin-names"),
+            text: self.or_later(t!("plugin-names-about")),
             blocked: None,
             help: None,
             on: self.settings.plugin_names,
@@ -2230,9 +2257,8 @@ impl Launcher {
         let look = self.look();
         let steam = Toggle {
             id: "steam",
-            title: "Log in through Steam",
-            text: self
-                .or_later("Turn this on if you got the game on Steam. Steam has to be running"),
+            title: t!("steam"),
+            text: self.or_later(t!("steam-about")),
             blocked: None,
             help: None,
             on: self.steam(),
@@ -2245,12 +2271,262 @@ impl Launcher {
             .child(steam)
     }
 
+    /// The player's environment variables, a row for each.
+    fn variables_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        let add = self.button(
+            "variables-add",
+            t!("variables-add"),
+            Action::AddVariable,
+            w,
+            cx,
+        );
+        let about = setting_row(false, look)
+            .child(soft_line(t!("variables-about"), look).flex_1().min_w_0())
+            .child(add);
+        let rows: Vec<_> = self
+            .variables
+            .iter()
+            .map(|row| (row.id, row.name.clone(), row.value.clone()))
+            .collect();
+        let mut group = column().child(about);
+        for (id, name, value) in rows {
+            let known = name.read(cx).text().to_owned();
+            let problem = name.read(cx).problem();
+            let remove = if known.is_empty() {
+                t!("variables-remove-empty")
+            } else {
+                t!("variables-remove", name = known)
+            };
+            let action = Action::RemoveVariable(id);
+            let remove = self.round(
+                ("variable-remove", id),
+                remove,
+                action,
+                icon!("x", look),
+                w,
+                cx,
+            );
+            // Tab and a new row bring their fields into view, as all other controls.
+            let field =
+                |input: &gpui::Entity<crate::text_input::TextInput>, this: &Self, cx: &Cx| {
+                    let is_focused = input.focus_handle(cx).is_focused(w);
+                    div()
+                        .relative()
+                        .min_w_0()
+                        .child(input.clone())
+                        .when(is_focused, |s| s.child(come_into_view(this)))
+                };
+            let fields = row()
+                .gap(r(8.))
+                .child(field(&name, self, cx).w(r(246.)).flex_none())
+                .child(soft("=", look).mt_0().pb_0().flex_none())
+                .child(field(&value, self, cx).flex_1())
+                .child(remove.mr(r(-6.)));
+            group = group.child(
+                column()
+                    .id(("variable", id))
+                    .px(r(14.))
+                    .py(r(8.))
+                    .gap(r(5.))
+                    .border_t_1()
+                    .border_color(look.wash(0x1f))
+                    .child(fields)
+                    .children(
+                        problem
+                            .map(|problem| soft(problem, look).mt_0().pb_0().text_color(look.wait)),
+                    ),
+            );
+        }
+        group
+    }
+
+    // Troubleshoot.
+
+    fn repair_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        // Neither can be done while the helper works with the same files.
+        let is_busy = self.work.is_some();
+        let not_now = |text| if is_busy { t!("repair-not-now") } else { text };
+        let can_repair = !is_busy && self.game == Game::Found;
+        let files = can_repair.then(|| {
+            let name = t!("repair-files-button");
+            self.button("repair", name, Action::AskRepair, w, cx)
+                .aria_label(t!("repair-files-spoken"))
+        });
+        let text = if self.game == Game::Missing {
+            t!("renderer-no-game-about")
+        } else {
+            not_now(t!("repair-files-about"))
+        };
+        let files = setting_row(false, look)
+            .child(self.setting(t!("repair-files"), text))
+            .children(files);
+        let reset = (!is_busy).then(|| {
+            self.button("prefix-reset", t!("prefix-button"), Action::AskReset, w, cx)
+                .aria_label(t!("prefix-spoken"))
+        });
+        let prefix = setting_row(true, look)
+            .child(self.setting(t!("prefix"), not_now(t!("prefix-about"))))
+            .children(reset);
+        let date = self.old_prefix.as_ref().map(|old| old.date.clone());
+        let old = date.filter(|_| !is_busy).map(|date| {
+            let show = self
+                .button(
+                    "prefix-show",
+                    t!("show-folder"),
+                    Action::OpenOldPrefix,
+                    w,
+                    cx,
+                )
+                .aria_label(t!("prefix-old-show"));
+            let restore = self
+                .button(
+                    "prefix-restore",
+                    t!("prefix-restore"),
+                    Action::RestorePrefix,
+                    w,
+                    cx,
+                )
+                .aria_label(t!("prefix-restore-spoken"));
+            setting_row(true, look)
+                .gap(r(8.))
+                .child(self.setting(t!("prefix-old"), t!("prefix-old-about", date = date)))
+                .child(show)
+                .child(restore)
+        });
+        column().child(files).child(prefix).children(old)
+    }
+
     /// For finding out what went wrong.
-    fn logs_row(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
-        setting_row(false, self.look())
-            .child(self.setting("Logs", "What happened the last time you started the game"))
-            .child(self.button("log", "Launcher log", Action::OpenLog, w, cx))
-            .child(self.button("renderer-log", "ffxivk log", Action::OpenRendererLog, w, cx))
+    fn logs_group(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let look = self.look();
+        let folder = self
+            .button(
+                "dalamud-logs",
+                t!("show-folder"),
+                Action::OpenDalamudLogs,
+                w,
+                cx,
+            )
+            .aria_label(t!("log-dalamud-folder"));
+        let logs = [
+            (
+                "log",
+                t!("log-launcher"),
+                t!("log-launcher-about"),
+                Action::OpenLog,
+                None,
+            ),
+            (
+                "renderer-log",
+                "ffxivk".into(),
+                t!("log-renderer-about"),
+                Action::OpenRendererLog,
+                None,
+            ),
+            (
+                "dalamud-log",
+                "Dalamud".into(),
+                t!("log-dalamud-about"),
+                Action::OpenDalamudLog,
+                Some(folder),
+            ),
+        ];
+        let mut group = column();
+        for (index, (id, name, about, action, folder)) in logs.into_iter().enumerate() {
+            let open = self
+                .button(id, t!("open-log"), action, w, cx)
+                .aria_label(t!("log-open", name = name.as_str()));
+            group = group.child(
+                setting_row(index > 0, look)
+                    .gap(r(8.))
+                    .child(self.setting(name, about))
+                    .children(folder)
+                    .child(open),
+            );
+        }
+        group
+    }
+
+    /// Asks before the prefix is reset. Nothing else can be used meanwhile.
+    fn question(&mut self, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
+        let look = self.look();
+        let keep = self
+            .button("reset-no", t!("cancel"), Action::KeepPrefix, w, cx)
+            .min_w(r(96.))
+            .justify_center();
+        let (name, shape) = (t!("reset"), Shape { radius: 8. });
+        let reset = self
+            .press("reset-yes", name.clone(), Action::ResetPrefix, shape, w, cx)
+            .flex_none()
+            .h(r(34.))
+            .px(r(14.))
+            .min_w(r(96.))
+            .justify_center()
+            .bg(look.accent)
+            .font_weight(MEDIUM)
+            .text_color(rgb(WHITE))
+            .shadow(vec![edge()])
+            .hover(move |s| s.bg(look.over))
+            .child(name);
+        let text = |text| {
+            div()
+                .line_height(r(20.))
+                .text_color(look.ink_at(0xe0))
+                .child(text)
+        };
+        let card = column()
+            .id("question")
+            .role(Role::AlertDialog)
+            .aria_label(t!("prefix-ask"))
+            .aria_description(format!(
+                "{} {}",
+                t!("prefix-ask-about"),
+                t!("prefix-ask-kept")
+            ))
+            .occlude()
+            .w(r(440.))
+            .p(r(24.))
+            .rounded(r(16.))
+            .bg(look.menu)
+            .border_1()
+            .border_color(look.ink_at(0x33))
+            .shadow(vec![shadow(16., 44., 0x0000_00a6, w)])
+            .child(
+                div()
+                    .text_size(r(17.))
+                    .line_height(r(24.))
+                    .font_weight(DEMIBOLD)
+                    .child(t!("prefix-ask")),
+            )
+            .child(text(t!("prefix-ask-about")).mt(r(8.)))
+            .child(text(t!("prefix-ask-kept")).mt(r(8.)))
+            .child(
+                row()
+                    .justify_end()
+                    .gap(r(10.))
+                    .mt(r(20.))
+                    .child(keep)
+                    .child(reset),
+            );
+        // Over the settings, in their middle. A click beside it is a no.
+        row()
+            .id("question-around")
+            .occlude()
+            .absolute()
+            .left(r(20.))
+            .top(r(20.))
+            .bottom(r(20.))
+            .w(r(700.))
+            .rounded(r(16.))
+            .bg(rgba(0x0000_0080))
+            .justify_center()
+            .on_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, w, cx| {
+                this.act(Action::KeepPrefix, w, cx);
+                cx.stop_propagation();
+            }))
+            .child(card.on_any_mouse_down(|_, _, cx| cx.stop_propagation()))
     }
 
     // Appearance.
@@ -2258,9 +2534,9 @@ impl Launcher {
     fn appearance(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let look = self.look();
         let themes = [
-            (Theme::Light, "Light"),
-            (Theme::Dark, "Dark"),
-            (Theme::Background, "Match background"),
+            (Theme::Light, t!("theme-light")),
+            (Theme::Dark, t!("theme-dark")),
+            (Theme::Background, t!("theme-background")),
         ];
         let chosen = self.settings.theme;
         let at = themes.iter().position(|(theme, _)| *theme == chosen);
@@ -2270,41 +2546,63 @@ impl Launcher {
             picture: self.theme_picture(theme, w).into_any_element(),
             action: Action::PickTheme(theme),
         });
-        let text =
-            "The launcher’s colors. The play button and switches always match the background";
+        let text = t!("theme-about");
         let cards = self
-            .cards(("theme", "Theme"), all.into(), at.unwrap_or(0), w, cx)
-            .aria_description(text);
+            .cards(("theme", t!("theme")), all.into(), at.unwrap_or(0), w, cx)
+            .aria_description(text.clone());
         let theme = setting_row(false, look)
             .flex_col()
             .items_stretch()
             .gap(r(8.))
             .pb(r(14.))
-            .child(self.setting("Theme", text).flex_none())
+            .child(self.setting(t!("theme"), text).flex_none())
             .child(cards);
         let about = backdrops::about(self.settings.art);
-        let name = SharedString::from(format!("{}, {}", about.name, about.expansion));
+        let name = t!(
+            "background-of",
+            name = about.name().to_string(),
+            expansion = about.expansion().to_string()
+        );
         let background = setting_row(true, look)
             .child(self.small_background(96., 54., w))
-            .child(self.setting("Background", name.clone()))
+            .child(self.setting(t!("background"), name.clone()))
             .child(
-                self.button("background", "Change…", Action::OpenPicker, w, cx)
-                    .aria_label("Change background")
+                self.button("background", t!("change"), Action::OpenPicker, w, cx)
+                    .aria_label(t!("background-change"))
                     .aria_description(name),
             );
-        let can_move = art::is_animated(self.settings.art);
-        let text = "Downloads a video of up to 106 MB the first time";
+        let video = art::video_size(self.settings.art);
+        let text = match self.background.note {
+            Some(note) => note.text(),
+            None => {
+                let size = words::bytes(video.unwrap_or_default());
+                t!("animation-about", size = size.as_str())
+            }
+        };
         let animated = Toggle {
             id: "still",
-            title: "Animated background",
-            text: self.background.note.unwrap_or(text).into(),
-            blocked: (!can_move).then(|| "Only for Erenville, G’raha Tia and Krile".into()),
+            title: t!("animation"),
+            text,
+            blocked: video.is_none().then(|| t!("animation-only")),
             help: None,
             on: !self.settings.still_art,
             action: Action::ToggleStill,
         };
         let animated = self.toggle(setting_row(true, look), animated, w, cx);
-        column().child(theme).child(background).child(animated)
+        let line = self.language_line();
+        let language = match line.checked_sub(1) {
+            Some(at) => text::LANGUAGES[at].1.clone(),
+            None => t!("language-system"),
+        };
+        let button = self.menu_button(List::Languages, t!("language"), language, 200., w, cx);
+        let language = setting_row(true, look)
+            .child(self.setting(t!("language"), t!("language-about")))
+            .child(self.with_menu(List::Languages, t!("language"), button, w, cx));
+        column()
+            .child(theme)
+            .child(background)
+            .child(animated)
+            .child(language)
     }
 
     /// The background that is chosen, in this size.
@@ -2364,8 +2662,8 @@ impl Launcher {
         let look = self.look();
         // The same button leads back.
         let (gear, settings) = match self.page {
-            Page::Login => ("Settings", Action::OpenSettings),
-            Page::Settings => ("Close settings", Action::CloseSettings),
+            Page::Login => (t!("settings"), Action::OpenSettings),
+            Page::Settings => (t!("settings-close"), Action::CloseSettings),
         };
         let mut bar = row()
             .absolute()
@@ -2377,8 +2675,13 @@ impl Launcher {
             .bg(look.panel);
         for (id, name, action, icon) in [
             ("gear", gear, settings, icon!("gear", look)),
-            ("minimize", "Minimize", Action::Minimize, icon!("min", look)),
-            ("close", "Close", Action::Close, icon!("x", look)),
+            (
+                "minimize",
+                t!("minimize"),
+                Action::Minimize,
+                icon!("min", look),
+            ),
+            ("close", t!("close"), Action::Close, icon!("x", look)),
         ] {
             bar = bar.child(self.round(id, name, action, icon, w, cx).w(r(36.)));
         }
@@ -2411,7 +2714,7 @@ enum Kind {
 /// A setting that is on or off.
 struct Toggle {
     id: &'static str,
-    title: &'static str,
+    title: SharedString,
     text: SharedString,
     /// Why it can do nothing now. This is said in place of the text.
     blocked: Option<SharedString>,
@@ -2423,15 +2726,15 @@ struct Toggle {
 
 /// One of a few values to choose from, with a picture of what it does.
 struct Card {
-    name: &'static str,
-    note: Option<&'static str>,
+    name: SharedString,
+    note: Option<SharedString>,
     picture: AnyElement,
     action: Action,
 }
 
 /// One of a few values to choose from.
 struct Segment {
-    name: &'static str,
+    name: SharedString,
     icon: Option<Svg>,
     action: Action,
 }
@@ -2452,20 +2755,33 @@ fn setting_row(line_above: bool, look: Look) -> Div {
         })
 }
 
-/// A row that belongs to the switch above it.
-fn sub_row(look: Look) -> Div {
-    setting_row(false, look).pt(r(4.)).pb(r(10.)).pl(r(32.))
+/// A name, and what there is to know about it. Without that, the name is in the middle.
+fn two_lines(name: SharedString, note: SharedString, look: Look) -> Div {
+    column()
+        .flex_1()
+        .min_w_0()
+        .child(
+            line(name)
+                .line_height(r(18.))
+                .font_weight(MEDIUM)
+                .truncate(),
+        )
+        .when(!note.is_empty(), |s| {
+            s.child(soft(note, look).pt(px(1.)).truncate())
+        })
+}
+
+fn alpha(color: Rgba, a: f32) -> Rgba {
+    Rgba { a, ..color }
 }
 
 /// What something of ffxivk's needs before it works. None: nothing.
 fn obstacle(state: Option<Extra>, needs: &str) -> Option<SharedString> {
     match state {
         Some(Extra::Ready) => None,
-        Some(Extra::Untested) => {
-            Some("Stays off, because it wasn’t tested with your ffxivk".into())
-        }
-        Some(Extra::NoLibrary) => Some(format!("Needs {needs} next to ffxiv_dx11.exe").into()),
-        None => Some("Only works with ffxivk".into()),
+        Some(Extra::Untested) => Some(t!("needs-testing")),
+        Some(Extra::NoLibrary) => Some(t!("needs-file", file = needs)),
+        None => Some(t!("needs-ffxivk")),
     }
 }
 
@@ -2513,42 +2829,38 @@ fn frames(look: Look) -> Div {
         }
     };
     let strip = (0..9).map(|index| frame(index % 2 == 0).w(r(26.)));
-    let named = |is_drawn, name: &'static str| {
+    let named = |is_drawn, name: SharedString| {
         row()
             .gap(r(6.))
             .child(frame(is_drawn).size(r(12.)))
             .child(soft(name, look).mt_0().pb_0())
     };
     column()
-        .pl(r(32.))
-        .pr(r(14.))
+        .px(r(14.))
         .pb(r(12.))
         .gap(r(8.))
         .child(
             row()
                 .gap(r(16.))
                 .child(row().gap(r(4.)).children(strip))
-                .child(named(true, "Drawn by the game"))
-                .child(named(false, "Added in between")),
+                .child(named(true, t!("generation-drawn")))
+                .child(named(false, t!("generation-added"))),
         )
         .child(
             column()
-                .child(soft("It does nothing while the game’s own frame limit is on", look))
-                .child(soft(
-                    "It only helps below half your screen’s refresh rate: below 60 FPS on a 120 Hz screen",
-                    look,
-                )),
+                .child(soft(t!("generation-limit"), look))
+                .child(soft(t!("generation-half"), look)),
         )
 }
 
-fn group(title: Option<&'static str>, content: impl IntoElement, look: Look) -> Div {
+fn group(title: Option<SharedString>, content: impl IntoElement, look: Look) -> Div {
     column()
         .pt(r(14.))
         .children(title.map(|title| {
             div()
-                .id(title)
+                .id(title.clone())
                 .role(Role::Heading)
-                .aria_label(title)
+                .aria_label(title.clone())
                 .mx(r(2.))
                 .mb(r(8.))
                 .line_height(r(20.))
@@ -2633,7 +2945,7 @@ fn bar(progress: Option<Progress>, look: Look, cx: &App) -> Stateful<Div> {
     div()
         .id("progress")
         .role(Role::ProgressIndicator)
-        .aria_label("Progress")
+        .aria_label(t!("work-progress"))
         .when_some(part, |s, part| {
             s.aria_min_numeric_value(0.)
                 .aria_max_numeric_value(100.)
@@ -2678,7 +2990,7 @@ impl Render for Launcher {
         let window = div()
             .id("window")
             .role(Role::Application)
-            .aria_label("Final Fantasy XIV launcher")
+            .aria_label(t!("window"))
             .track_focus(&self.root)
             .on_action(cx.listener(|this, _: &TabNext, w, cx| this.tab(false, w, cx)))
             .on_action(cx.listener(|this, _: &TabPrevious, w, cx| this.tab(true, w, cx)))

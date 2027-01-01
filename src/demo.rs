@@ -2,13 +2,15 @@
 //! Only the pictures in the cache are real.
 //! `ffxivk-launcher --show signin,Graha`
 use crate::{
-    app::{Asked, Game, Launcher, List, Page, Progress, Tab, Work},
+    app::{Asked, Game, Launcher, List, Note, Page, Progress, Tab, Work},
     methods::{Method, Upscaler},
     overlay::{Generator, Preset},
+    prefix,
     proton::Proton,
     renderer::{Extra, Extras, State},
     session::{ErrorCode, Step},
-    settings::{Art, Theme},
+    settings::{Art, Theme, Variable},
+    text::{self, t},
     words::{self, Notice},
 };
 use gpui::Context;
@@ -23,20 +25,22 @@ pub fn asked() -> Option<Vec<String>> {
 
 pub fn show(this: &mut Launcher, states: &[String], cx: &mut Context<Launcher>) {
     const PROTONS: [(&str, &str); 5] = [
-        ("Proton-CachyOS 11.0", "Recommended. Tested with ffxivk"),
-        ("GE-Proton11-20", "Not tested with ffxivk"),
-        ("DW-Proton 11.0-20", "Not tested with ffxivk"),
-        ("Wineland 11.0", "Not tested with ffxivk"),
-        ("Proton Experimental", "From Steam. Not tested with ffxivk"),
+        ("proton-cachyos-11.0", "cachyos-11.0-20261204-slr"),
+        ("DW-Proton Latest", "dwproton-11.0-20"),
+        ("GE-Proton11-20", ""),
+        ("Proton-Wineland Latest", "wineland-11.0-20261231"),
+        ("Proton Experimental", "experimental-11.0-20261221-x86_64"),
     ];
     let home = std::env::home_dir().unwrap_or_default();
     this.game = Game::Found;
     this.game_dir = Some(home.join(".local/share/Steam/steamapps/common/FINAL FANTASY XIV Online"));
     this.protons = Some(
         PROTONS
-            .map(|(name, note)| Proton {
+            .map(|(name, version)| Proton {
                 name: name.into(),
-                note,
+                version: version.into(),
+                is_recommended: version.starts_with("cachyos"),
+                is_from_steam: version.starts_with("experimental"),
                 dir: PathBuf::from(name),
             })
             .into(),
@@ -83,6 +87,13 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
     // Every background by its name in the settings file.
     if let Ok(art) = serde_json::from_value::<Art>(state.into()) {
         this.settings.art = art;
+        return;
+    }
+    // Every language by the name of its folder: lang-de.
+    if let Some(language) = state.strip_prefix("lang-") {
+        text::choose(Some(language));
+        this.settings.language = Some(language.into());
+        this.methods = crate::methods::usual();
         return;
     }
     match state {
@@ -157,9 +168,62 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
             this.renderer = None;
         }
         "noproton" => this.protons = Some(Vec::new()),
-        "settings" | "graphics" | "performance" | "plugins" | "game" | "appearance" => {
+        "protonplus" => this.proton_plus = crate::menu_entry::find("com.vysp3r.ProtonPlus"),
+        "oldprefix" => {
+            this.old_prefix = Some(prefix::Old {
+                dir: PathBuf::from("protonprefix-before-2027-01-01_12-00-00"),
+                date: "2027-01-01".into(),
+            });
+        }
+        "question" => this.asks_reset = true,
+        "reset" => {
+            let title = t!("notice-prefix-reset");
+            let notice = Notice::good(title, t!("notice-prefix-reset-about"));
+            this.settings_notice = Some(notice);
+        }
+        "repair" => this.repairing = true,
+        "repaired" => this.notice = Some(words::repaired(3)),
+        "checkingfiles" => {
+            this.work = Some(Work {
+                progress: Some(progress),
+                ..working(Step::RepairCheck)
+            });
+        }
+        "runtime" => {
+            this.work = Some(Work {
+                can_cancel: false,
+                ..working(Step::Runtime)
+            });
+        }
+        "variables" | "badvariables" => {
+            let (good, bad) = (
+                [("PROTON_ENABLE_HDR", "1"), ("DXVK_HUD", "fps")],
+                [
+                    ("1ST", "a"),
+                    ("WINEPREFIX", "/tmp"),
+                    ("DXVK_HUD", "full"),
+                    ("WINEDLLOVERRIDES", "d3d11=n"),
+                ],
+            );
+            let bad = bad.iter().filter(|_| state == "badvariables");
+            for (name, value) in good.iter().chain(bad) {
+                let variable = Variable {
+                    name: (*name).into(),
+                    value: (*value).into(),
+                };
+                this.add_variable(variable, cx);
+            }
+            this.check_variables(cx);
+        }
+        "languages" => {
+            apply(this, "appearance", cx);
+            this.menu = Some((List::Languages, this.language_line()));
+        }
+        "settings" | "graphics" | "performance" | "plugins" | "game" | "appearance"
+        | "troubleshoot" => {
             this.page = Page::Settings;
             this.tab = match state {
+                "troubleshoot" => Tab::Troubleshoot,
                 "performance" => Tab::Performance,
                 "plugins" => Tab::Plugins,
                 "game" => Tab::Game,
@@ -173,7 +237,7 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
             this.menu = Some((List::Protons, 0));
         }
         "bottom" => this.scroll.scroll_to_bottom(),
-        "note" => this.background.note = Some("The animation couldn’t be downloaded"),
+        "note" => this.background.note = Some(Note::NoAnimation),
         "switching" => {
             known(this);
             this.switching = true;
@@ -189,17 +253,17 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
             .update(cx, |field, cx| field.set_shown(true, cx)),
         "empty" => {
             this.id.update(cx, |field, cx| {
-                field.set_problem(Some("Enter your Square Enix ID"), cx);
+                field.set_problem(Some(t!("login-id-missing")), cx);
             });
             this.password.update(cx, |field, cx| {
-                field.set_problem(Some("Enter your password"), cx);
+                field.set_problem(Some(t!("login-password-missing")), cx);
             });
         }
         "checking" => this.work = Some(working(Step::BootCheck)),
         "wallet" => {
             this.work = Some(Work {
-                title: "Getting your password",
-                note: "From your password wallet",
+                title: t!("work-password"),
+                note: t!("work-password-about"),
                 ..working(Step::Login)
             });
         }
@@ -236,13 +300,9 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
         }
         "notsaved" => {
             this.work = Some(Work {
-                title: "The game is running",
+                title: t!("work-running"),
                 can_cancel: false,
-                notice: Some(Notice::new(
-                    "Your password wasn’t saved",
-                    "Your password wallet didn’t open. You can play, but next time you need to \
-                     type it again.",
-                )),
+                notice: Some(words::password_not_saved()),
                 ..Work::default()
             });
         }
@@ -258,7 +318,13 @@ fn apply(this: &mut Launcher, state: &str, cx: &mut Context<Launcher>) {
             // Every error code by its name in the protocol.
             let code = serde_json::from_value::<ErrorCode>(state.into());
             if let Some(code) = code.ok().filter(|_| state != "signin") {
-                this.notice = words::error(code, true, false, true);
+                let attempt = words::Attempt {
+                    with_otp: true,
+                    by_ffxivk: true,
+                    is_repair: this.repairing,
+                    ..Default::default()
+                };
+                this.notice = words::error(code, attempt);
             }
         }
     }
