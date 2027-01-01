@@ -5,6 +5,8 @@
 # It only runs where glibc is at least as new as the one here. So releases are built on an old system, see
 # .github/workflows/release.yml, and one that is built on your computer is for computers like yours.
 # It needs what README.md lists for building, and curl and patchelf.
+#
+# The folder target/dist/ffxivk-launcher gets the licences of everything in it, too, because it is passed on as an archive.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
@@ -27,7 +29,36 @@ fetch appimagetool ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384
 fetch runtime 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d \
     $github/type2-runtime/releases/download/20251108/runtime-x86_64
 
+fetch cargo-about.tar.gz 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 \
+    https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz
+tar -xzf "$tools/cargo-about.tar.gz" -C "$tools" --strip-components=1 --wildcards '*/cargo-about'
+
 scripts/package.sh
+
+licenses=$target/dist/ffxivk-launcher/licenses
+# Also the packages for other systems, which cargo-about wants to see, and the build did not need.
+cargo fetch --locked --quiet
+nice "$tools/cargo-about" generate --locked --offline --fail --config packaging/licenses/about.toml \
+    --output-file "$licenses/rust.txt" packaging/licenses/rust.hbs
+install -m 644 packaging/licenses/helper.txt "$licenses/"
+parts=helper/dist/ffxivk-session.deps.json
+while read -r package; do
+    case $package in
+        ffxivk-session | XIVLauncher.*) ;;
+        runtimepack.*)
+            version=$(sed -n "s|.*\"$package/\([^\"]*\)\".*|\1|p" "$parts" | head -n 1)
+            pack=${NUGET_PACKAGES:-$HOME/.nuget/packages}/$(tr '[:upper:]' '[:lower:]' <<< "${package#runtimepack.}")/$version
+            install -m 644 "$pack/LICENSE.TXT" "$licenses/dotnet.txt"
+            install -m 644 "$pack/THIRD-PARTY-NOTICES.TXT" "$licenses/dotnet-third-party.txt"
+            ;;
+        *)
+            if ! grep -qE "(^|, )${package//./\\.}," packaging/licenses/helper.txt; then
+                echo "The licence of $package is missing in packaging/licenses/helper.txt" >&2
+                exit 1
+            fi
+            ;;
+    esac
+done < <(grep -oE '"[^"/]+/[0-9][^"/]*": \{' "$parts" | cut -d '"' -f 2 | cut -d / -f 1 | sort -u)
 
 app=$target/dist/AppDir
 program=$app/usr/lib/ffxivk-launcher

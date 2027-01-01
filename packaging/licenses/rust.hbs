@@ -1,0 +1,15 @@
+ffxivk-launcher has these Rust packages in it. Each text is below the names of the packages that it is for. Where it has no
+name of its own in it, the authors are those beside the package.
+
+{{#each licenses}}
+================================================================================
+{{{name}}}
+
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}}, {{{crate.repository}}}{{/if}}{{#if crate.authors}}, by {{#each crate.authors}}{{{this}}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+
+{{{text}}}
+
+{{/each}}

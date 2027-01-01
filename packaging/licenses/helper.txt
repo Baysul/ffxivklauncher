@@ -1,0 +1,41 @@
+ffxivk-session, in the folder "helper", is built on XIVLauncher.Core and FFXIVQuickLauncher by goatcorp and rankynbass, under
+the GNU General Public License, version 3 or later. Its text is in the file LICENSE. It also has these packages in it:
+
+CommandLineParser, https://github.com/commandlineparser/commandline
+    Copyright (c) 2005 - 2015 Giacomo Stelluti Scala & Contributors. MIT License
+DiscordRPCBridge-Wine, https://github.com/Bronya-Rand/DiscordRPCBridge-Wine
+    Copyright (c) 2026 Bronya-Rand (Azariel Del Carmen). MIT License
+goaaats.Steamworks, https://github.com/Facepunch/Facepunch.Steamworks
+    Copyright (c) 2016 Facepunch Studios LTD. MIT License
+Newtonsoft.Json, https://github.com/JamesNK/Newtonsoft.Json
+    Copyright (c) 2007 James Newton-King. MIT License
+Serilog.Enrichers.Sensitive, https://github.com/serilog-contrib/Serilog.Enrichers.Sensitive
+    Copyright (c) 2021 Sander van Vliet. MIT License
+SharedMemory, https://github.com/spazzarama/SharedMemory
+    Copyright (c) 2014-2020 Justin Stenning. MIT License
+Serilog, Serilog.Sinks.Async, Serilog.Sinks.Console, Serilog.Sinks.Debug, Serilog.Sinks.File, https://github.com/serilog
+    Copyright (c) Serilog Contributors. Apache License 2.0, whose text is in rust.txt
+
+libsteam_api64.so is from the Steamworks SDK. Copyright (c) Valve Corporation. All rights reserved.
+The .NET runtime has its own files here: dotnet.txt and dotnet-third-party.txt.
+
+--------------------------------------------------------------------------------
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
