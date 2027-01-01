@@ -38,15 +38,15 @@ If you already use XIVLauncher, your plugins and most of your settings carry ove
 
 It runs on Ubuntu 22.04 or newer, and on other systems of that age. [Gear Lever](https://github.com/mijorus/gearlever) can add it to your applications menu and keep it up to date.
 
-### Add ffxivk
+### Build ffxivk yourself
 
-The launcher doesn't come with ffxivk, and uses DXVK until you add it. [Build ffxivk](https://github.com/Baysul/ffxivk#build), download [stage-renderer.sh](scripts/stage-renderer.sh), then run it with the folder that has `d3d11.dll` and `ffxivk_dxbc.dll` in it:
+[Build ffxivk](https://github.com/Baysul/ffxivk#build), download [stage-renderer.sh](scripts/stage-renderer.sh), then run it with the folder that has `d3d11.dll` and `ffxivk_dxbc.dll` in it:
 
 ```sh
 bash stage-renderer.sh /path/to/the/folder
 ```
 
-Do the same to update ffxivk. To go back to the version before, run `bash stage-renderer.sh --back`.
+To go back to the version before, run `bash stage-renderer.sh --back`.
 
 ### Build the launcher yourself
 

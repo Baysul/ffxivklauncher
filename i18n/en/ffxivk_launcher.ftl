@@ -77,6 +77,7 @@ work-updating-boot = The part that starts it
 work-login = Logging in
 work-dalamud = Preparing Dalamud
 work-dalamud-about = It loads your plugins
+work-renderer = Checking for ffxivk updates
 work-starting = Starting the game
 work-proton = Preparing Proton
 # Proton runs in it. Steam makes it, and it is new or changed now
@@ -174,8 +175,8 @@ notice-ended-early-error = It ran for { $seconds ->
        *[other] { $seconds } seconds
     } and ended with error { $code }. The log may say why.
 notice-using-dxvk = Using DXVK for now
-notice-using-dxvk-about = ffxivk can’t draw version { $version } yet, so DXVK does. The files of a newer ffxivk go into { $folder }.
-notice-using-dxvk-still = Nothing newer is in { $folder }. Until then, DXVK draws version { $version }.
+notice-using-dxvk-about = ffxivk doesn’t support game version { $version } yet. DXVK will draw the game.
+notice-using-dxvk-still = ffxivk still doesn’t support version { $version }. DXVK will draw the game.
 notice-look-again = Look again
 notice-settings-not-saved = Your settings couldn’t be saved
 notice-settings-not-saved-about = They only count until you close the launcher. { $reason }
@@ -266,7 +267,8 @@ renderer-ready = ffxivk is ready
 renderer-ready-about = Draws the game. If it can’t start, DXVK takes over. Game version { $version }
 renderer-ready-build = Draws the game. If it can’t start, DXVK takes over. Build { $build }, game version { $version }
 renderer-not-chosen = You chose it below. ffxivk is ready for game version { $version }
-renderer-none-newer = There is no newer ffxivk in { $folder }
+renderer-update-failed = Couldn’t update ffxivk. The launcher will use the installed build if compatible, or DXVK
+renderer-none-newer = No compatible ffxivk update was found
 renderer-unsupported = Your ffxivk doesn’t support game version { $version } yet
 renderer-missing = ffxivk isn’t installed, so the game uses DXVK
 renderer-missing-about = Put its files in { $folder }

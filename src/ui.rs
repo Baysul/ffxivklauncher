@@ -1152,7 +1152,7 @@ impl Launcher {
             (Some(renderer::State::Unsupported { game_version }), _) => (
                 t!("renderer-dxvk"),
                 if checked {
-                    t!("renderer-none-newer", folder = dir)
+                    t!("renderer-none-newer")
                 } else {
                     t!("renderer-unsupported", version = game_version.as_str())
                 },
@@ -1175,7 +1175,17 @@ impl Launcher {
             }
             (None, _) => (t!("renderer-looking"), SharedString::default(), false),
         };
+        let failed = self.update_failed
+            && !self.fallback()
+            && self.renderer_problem().is_none()
+            && !matches!(self.renderer, None | Some(renderer::State::Foreign));
+        let text = if failed {
+            t!("renderer-update-failed")
+        } else {
+            text
+        };
         let button = match self.renderer {
+            _ if failed => Some(("check", self.look_again_title(), Action::CheckRenderer)),
             _ if self.renderer_problem() == Some(Problem::HandedOff) => Some((
                 "renderer-log",
                 t!("renderer-open-log"),

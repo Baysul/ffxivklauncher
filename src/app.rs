@@ -343,7 +343,9 @@ pub struct Launcher {
     pub renderer: Option<renderer::State>,
     /// The renderer's files were looked at again on request, and nothing changed.
     pub renderer_checked: bool,
-    /// They are being looked at on request.
+    /// Closed when the download finishes. A fast login waits for it before copying the DLLs.
+    renderer_update: Option<async_channel::Receiver<()>>,
+    pub update_failed: bool,
     pub renderer_looking: bool,
     /// It is there for games that DXVK draws.
     pub mangohud: bool,
@@ -498,6 +500,8 @@ impl Launcher {
             renderer: None,
             renderer_checked: false,
             renderer_looking: false,
+            renderer_update: None,
+            update_failed: false,
             mangohud: true,
             overlay_key: overlay::USUAL.into(),
             methods: methods::usual(),
@@ -655,19 +659,13 @@ impl Launcher {
         if let Some(renderer::State::Unsupported { game_version }) = &self.renderer
             && !self.fallback()
         {
-            let (folder, version) = (self.renderer_dir(), game_version.as_str());
-            let text = if self.renderer_checked {
-                t!(
-                    "notice-using-dxvk-still",
-                    folder = folder,
-                    version = version
-                )
+            let version = game_version.as_str();
+            let text = if self.update_failed {
+                t!("renderer-update-failed")
+            } else if self.renderer_checked {
+                t!("notice-using-dxvk-still", version = version)
             } else {
-                t!(
-                    "notice-using-dxvk-about",
-                    folder = folder,
-                    version = version
-                )
+                t!("notice-using-dxvk-about", version = version)
             };
             return Some(
                 Notice::new(t!("notice-using-dxvk"), text)
@@ -1128,6 +1126,9 @@ impl Launcher {
                 self.change(cx, |settings| {
                     settings.use_fallback = !settings.use_fallback;
                 });
+                if !self.fallback() {
+                    self.look_at_renderer(false, cx);
+                }
             }
             Action::ToggleOverlay => {
                 self.flip("overlay");
@@ -1661,25 +1662,47 @@ impl Launcher {
         let Some(game_dir) = self.game_dir.clone().filter(|_| !self.demo) else {
             return;
         };
-        let renderer_dir = self.settings.renderer_dir.clone();
-        if asked {
-            self.renderer_looking = true;
-            cx.notify();
+        if self.renderer_looking {
+            return;
         }
+        self.renderer_looking = true;
+        let renderer_dir = self.settings.renderer_dir.clone();
+        // Focus changes should only rescan local files. Check GitHub once, or on an explicit retry.
+        let download =
+            renderer_dir.is_none() && !self.fallback() && (asked || self.renderer_update.is_none());
+        let pending = download.then(|| {
+            let (done, wait) = async_channel::bounded(1);
+            self.renderer_update = Some(wait);
+            done
+        });
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let dir = game_dir.clone();
-            let state = aside(move || renderer::state(renderer_dir.as_deref(), &dir)).await;
+            let result = aside(move || {
+                let mut failed = false;
+                if let Some(done) = pending {
+                    if let Err(error) = renderer::update() {
+                        eprintln!("Could not update ffxivk: {error:#}");
+                        failed = true;
+                    }
+                    drop(done);
+                }
+                (renderer::state(renderer_dir.as_deref(), &dir), failed)
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
-                if asked {
-                    this.renderer_looking = false;
-                    cx.notify();
+                this.renderer_looking = false;
+                let (state, failed) = result.unwrap_or((renderer::State::Missing, true));
+                if download {
+                    this.update_failed = failed;
                 }
                 if this.game_dir.as_ref() == Some(&game_dir) {
-                    // Without an answer DXVK draws the game, which always works.
-                    this.renderer = Some(state.unwrap_or(renderer::State::Missing));
+                    this.renderer = Some(state);
                     this.renderer_checked = asked;
-                    cx.notify();
+                } else {
+                    this.look_at_renderer(false, cx);
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -1970,6 +1993,17 @@ impl Launcher {
         game_dir: PathBuf,
         cx: &mut gpui::AsyncApp,
     ) -> Result<Option<renderer::Prepared>> {
+        let pending = this.read_with(cx, |this, _| {
+            this.renderer_update
+                .clone()
+                .filter(|wait| !this.fallback() && !wait.is_closed())
+        });
+        if let Some(wait) = pending {
+            this.update(cx, |this, cx| {
+                this.set_work(t!("work-renderer"), SharedString::default(), cx)
+            });
+            let _ = wait.recv().await;
+        }
         let (renderer_dir, fallback, wanted, fast, names, own) = this.update(cx, |this, cx| {
             this.set_work(t!("work-starting"), SharedString::default(), cx);
             let settings = &this.settings;

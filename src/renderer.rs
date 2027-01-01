@@ -2,6 +2,9 @@
 //!
 //! `d3d11.dll` makes the game use ffxivk, so it is the last file to arrive and the first to go.
 //! Whatever interrupts us, the game then finds both files or uses DXVK.
+mod update;
+pub use update::update;
+
 use crate::{settings, xivlauncher};
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -158,9 +161,11 @@ impl Version {
 
 /// Can take a second: run it in the background. The folder has to be a game folder.
 pub fn state(renderer_dir: Option<&Path>, game_dir: &Path) -> State {
-    let renderer_dir = folder(renderer_dir);
+    let Ok(_lock) = lock() else {
+        return State::Missing;
+    };
+    let (renderer_dir, source) = source_files(renderer_dir);
     let game = game_dir.join("game");
-    let source = Pair::read(&renderer_dir).ok();
     let recorded = Record::load();
     if let Ok(found) = Found::read(&game)
         && found.is_foreign(&recorded, source.as_ref())
@@ -230,15 +235,12 @@ pub fn prepare(
         game_dir.display()
     );
     let game = game_dir.join("game");
+    let _lock = lock()?;
     // Check the same files we will install. A patch or a new build can change the answer.
-    let renderer_dir = folder(renderer_dir);
-    let source = Pair::read(&renderer_dir).ok();
+    let (renderer_dir, source) = source_files(renderer_dir);
     let state = compatibility(&renderer_dir, &game, source.as_ref());
 
     // Check ownership after sigcheck, which can take several seconds.
-    settings::create_dir(&settings::data_dir())?;
-    let lock = fs::File::create(settings::data_dir().join("renderer.lock"))?;
-    lock.lock()?;
     let mut record = Record::load();
     clean_up(&game, &record)?;
     let found = Found::read(&game)?;
@@ -362,11 +364,27 @@ impl Prepared {
     }
 }
 
-fn folder(renderer_dir: Option<&Path>) -> PathBuf {
-    renderer_dir.map_or_else(
-        || settings::data_home().join("ffxivk/renderer"),
-        Path::to_path_buf,
-    )
+/// A release cannot change between reading the DLLs, checking their version and running sigcheck.
+fn lock() -> Result<fs::File> {
+    settings::create_dir(&settings::data_dir())?;
+    let lock = fs::File::create(settings::data_dir().join("renderer.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn manual() -> Option<PathBuf> {
+    let dir = settings::data_home().join("ffxivk/renderer");
+    (dir.join(D3D11).exists() || dir.join(COMPILER).exists()).then_some(dir)
+}
+
+fn source_files(renderer_dir: Option<&Path>) -> (PathBuf, Option<Pair>) {
+    if let Some(dir) = renderer_dir.map(Path::to_owned).or_else(manual) {
+        let source = Pair::read(&dir).ok();
+        return (dir, source);
+    }
+    let dir = settings::data_home().join("ffxivk/release");
+    let source = update::installed_pair(&dir).ok();
+    (dir, source)
 }
 
 /// The two files to install. They are held in memory, so that what is copied is what was recorded.

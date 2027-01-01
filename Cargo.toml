@@ -1,6 +1,6 @@
 [package]
 name = "ffxivk-launcher"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"
@@ -11,6 +11,7 @@ anyhow = "1"
 async-channel = "2"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+flate2 = "1"
 hex = "0.4"
 # The texts in other languages: Project Fluent, with names that the compiler checks.
 i18n-embed = { version = "0.16", features = ["desktop-requester", "fluent-system"] }
@@ -21,13 +22,16 @@ jiff = "0.2"
 # The Secret Service. GPUI already brings it in with these features.
 oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+ring = "0.17"
 # The texts are part of the program, also in debug builds.
 rust-embed = { version = "8", features = ["debug-embed"] }
 rustix = { version = "1", features = ["fs", "process"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.3"
 smol = "2"
+tar = { version = "0.4", default-features = false }
 tempfile = "3.27.0"
 unicode-segmentation = "1.14.0"
 # Reads the desktop's setting for reduced motion. GPUI already brings it in.
