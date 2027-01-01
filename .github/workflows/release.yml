@@ -1,0 +1,111 @@
+# Builds the launcher for a new release, and adds the files to it.
+#
+# To make a release, set the version in Cargo.toml and push it with a tag of the same name, such as v0.2.0. This makes the
+# release when the files are ready. Or make the release on GitHub with such a tag: then it gets the files a while later.
+# A version like 0.2.0-beta.1 becomes a pre-release, which "latest" and updates of the AppImage pass over.
+#
+# Changes to the packaging are built, too, but released nowhere: the files are on the page of the run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package.sh
+      - scripts/appimage.sh
+      - helper/build.sh
+      - packaging/**
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # An old glibc, 2.35, so that the programs run on it and on everything newer.
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      # The container has no ICU.
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install what the build needs
+        run: |
+          apt-get update -qq
+          apt-get install -qq --no-install-recommends build-essential ca-certificates cmake curl file git \
+            libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev patchelf pkg-config xz-utils > /dev/null
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Compare the tag with the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [[ $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the version in Cargo.toml is $version"
+            exit 1
+          fi
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # cargo then installs the version in rust-toolchain.toml.
+      - name: Install Rust
+        run: |
+          curl -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: scripts/appimage.sh
+
+      - name: Pack the folder
+        run: tar -C target/dist -cJf target/dist/ffxivk-launcher-x86_64.tar.xz --owner=0 --group=0 ffxivk-launcher
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffxivk-launcher
+          path: target/dist/ffxivk-launcher-x86_64.*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffxivk-launcher
+          path: files
+
+      - name: Add the files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" files/* --clobber
+          else
+            kind=()
+            if [[ $TAG == *-* ]]; then kind=(--prerelease); fi
+            gh release create "$TAG" files/* --verify-tag --title "$TAG" --generate-notes "${kind[@]}"
+          fi
