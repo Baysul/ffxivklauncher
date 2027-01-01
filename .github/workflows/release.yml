@@ -86,16 +86,29 @@ jobs:
   release:
     if: github.ref_type == 'tag'
     needs: build
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ffxivk-launcher
           path: files
 
+      - name: Sign each download and check it against the published key
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          for file in files/*; do
+            printf '%s\n' "$RELEASE_SIGNING_KEY" | openssl dgst -sha256 -sign /dev/stdin -out "$file.sig" "$file"
+            openssl dgst -sha256 -verify .github/release-key.der -signature "$file.sig" "$file"
+          done
       - name: Add the files to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,5 +120,5 @@ jobs:
           else
             kind=()
             if [[ $TAG == *-* ]]; then kind=(--prerelease); fi
-            gh release create "$TAG" files/* --verify-tag --title "$TAG" --generate-notes "${kind[@]}"
+            gh release create "$TAG" files/* --verify-tag --title "ffxivk launcher ${TAG#v}" --notes-file .github/release-notes.md --generate-notes "${kind[@]}"
           fi
