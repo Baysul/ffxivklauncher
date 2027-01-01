@@ -32,7 +32,25 @@ If you already use XIVLauncher, your plugins and most of your settings carry ove
 
 ## Install
 
-There are no downloads yet, so you have to build it. You need Git, [Rust](https://rustup.rs), a C compiler, the .NET 10 SDK, and the development files for libxcb and libxkbcommon.
+1. Download `ffxivk-launcher-x86_64.AppImage` from the [releases page](https://github.com/Baysul/ffxivklauncher/releases).
+2. Make it executable: `chmod +x ffxivk-launcher-x86_64.AppImage`
+3. Open it.
+
+It runs on Ubuntu 22.04 or newer, and on other systems of that age. [Gear Lever](https://github.com/mijorus/gearlever) can add it to your applications menu and keep it up to date.
+
+### Add ffxivk
+
+The launcher doesn't come with ffxivk, and uses DXVK until you add it. [Build ffxivk](https://github.com/Baysul/ffxivk#build), download [stage-renderer.sh](scripts/stage-renderer.sh), then run it with the folder that has `d3d11.dll` and `ffxivk_dxbc.dll` in it:
+
+```sh
+bash stage-renderer.sh /path/to/the/folder
+```
+
+Do the same to update ffxivk. To go back to the version before, run `bash stage-renderer.sh --back`.
+
+### Build the launcher yourself
+
+You need Git, [Rust](https://rustup.rs), a C compiler, pkg-config, the .NET 10 SDK, and the development files for fontconfig, libxcb and libxkbcommon.
 
 ```sh
 git clone --recurse-submodules https://github.com/Baysul/ffxivklauncher
@@ -41,14 +59,6 @@ scripts/package.sh --install
 ```
 
 Then open **ffxivk launcher** from your applications menu.
-
-To add ffxivk, [build it](https://github.com/Baysul/ffxivk#build), then run this with the folder that has `d3d11.dll` and `ffxivk_dxbc.dll` in it:
-
-```sh
-scripts/stage-renderer.sh /path/to/the/folder
-```
-
-Do the same to update ffxivk. To go back to the version before, run `scripts/stage-renderer.sh --back`.
 
 ## Graphics extras
 
@@ -69,22 +79,27 @@ Your password is only sent to Square Enix. It is saved only if you choose "Remem
 
 ## Translate it
 
-Copy the folder `i18n/en` and name the copy after your language, such as `i18n/de`. Translate the texts in it, then install the launcher again. Anything you leave out is shown in English.
+Copy the folder `i18n/en` and name the copy after your language, such as `i18n/de`. Translate the texts in it, then [build the launcher](#build-the-launcher-yourself). Anything you leave out is shown in English.
 
 ## Remove it
 
 1. Turn on "Use DXVK instead of ffxivk" and start the game once. This takes ffxivk out of the game folder.
-2. Close the game and the launcher, then run:
+2. Close the game and the launcher, then delete the AppImage. If you built the launcher yourself, run this instead:
 
 ```sh
 rm -r ~/.local/lib/ffxivk-launcher ~/.local/bin/ffxivk-launcher \
     ~/.local/share/applications/ffxivk-launcher.desktop \
-    ~/.local/share/icons/hicolor/*/apps/ffxivk-launcher.png \
-    ~/.config/ffxivk-launcher ~/.cache/ffxivk-launcher \
+    ~/.local/share/icons/hicolor/*/apps/ffxivk-launcher.png
+```
+
+3. Delete the launcher's settings, backgrounds and logs, and ffxivk:
+
+```sh
+rm -r ~/.config/ffxivk-launcher ~/.cache/ffxivk-launcher \
     ~/.local/share/ffxivk-launcher ~/.local/share/ffxivk
 ```
 
-3. If you saved your password, delete "Final Fantasy XIV password" from KWallet or GNOME Keyring.
+4. If you saved your password, delete "Final Fantasy XIV password" from KWallet or GNOME Keyring.
 
 This leaves the game, your plugins and XIVLauncher in place.
 
